@@ -14,6 +14,8 @@ const els = {
   paperControls: $('paperControls'), tol: $('tol'), soft: $('soft'),
   tolOut: $('tolOut'), softOut: $('softOut'), edgesOnly: $('edgesOnly'),
   crop: $('crop'), darkPreview: $('darkPreview'),
+  olOn: $('olOn'), olControls: $('olControls'), olThick: $('olThick'), olThickOut: $('olThickOut'),
+  olCut: $('olCut'), olCustom: $('olCustom'),
   bgSwatch: $('bgSwatch'), bgLabel: $('bgLabel'),
 };
 
@@ -72,7 +74,7 @@ function addItem(name, bitmap) {
     erase: new Uint8Array(bitmap.width * bitmap.height),   // brush: 0-255 how much rubbed out
     restore: new Uint8Array(bitmap.width * bitmap.height), // brush: 0-255 how much painted back
     history: [],                                   // undo steps (changed regions only)
-    box: null,                                     // crop box shown in the result canvas
+    view: null,                                    // how the result canvas maps to the image (see render)
   });
 
   el.addEventListener('click', (e) => {
@@ -352,13 +354,192 @@ function cropBox(img) {
   return { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
 }
 
+// Draws the result into the visible canvas. item.view records how image
+// pixels map onto it: the crop box (x, y, w, h), plus pad pixels of room
+// all round for a sticker outline.
 function render(item) {
   if (!item.result) return;
   const box = els.crop.checked ? cropBox(item.result) : { x: 0, y: 0, w: item.result.width, h: item.result.height };
-  item.box = box;
-  item.out.width = box.w; item.out.height = box.h;
-  item.out.getContext('2d').putImageData(item.result, -box.x, -box.y);
+
+  // The cutout as a canvas, so it can be layered over the outline.
+  item.subj ??= document.createElement('canvas');
+  if (item.subj.width !== item.result.width || item.subj.height !== item.result.height) {
+    item.subj.width = item.result.width; item.subj.height = item.result.height;
+  }
+  item.subj.getContext('2d').putImageData(item.result, 0, 0);
+
+  const sticker = els.olOn.checked ? buildOutline(item.result, box) : null;
+  const pad = sticker ? sticker.pad : 0;
+  item.view = { ...box, pad, sticker };
+  item.out.width = box.w + pad * 2; item.out.height = box.h + pad * 2;
+  paintView(item, box.x, box.y, box.x + box.w, box.y + box.h);
 }
+
+// Redraw part of the visible canvas (given in image pixels): outline at
+// the bottom, the cutout on top, then the cut line.
+function paintView(item, x0, y0, x1, y1) {
+  const v = item.view, ctx = item.out.getContext('2d');
+  const w = x1 - x0, h = y1 - y0;
+  const cx = x0 - v.x + v.pad, cy = y0 - v.y + v.pad;
+  if (!v.sticker) {
+    ctx.putImageData(item.result, v.pad - v.x, v.pad - v.y, x0, y0, w, h);
+    return;
+  }
+  if (x0 === v.x && y0 === v.y && w === v.w && h === v.h) {
+    // Whole thing: include the outline's margin too.
+    ctx.clearRect(0, 0, item.out.width, item.out.height);
+    ctx.drawImage(v.sticker.outline, 0, 0);
+  } else {
+    ctx.clearRect(cx, cy, w, h);
+    ctx.drawImage(v.sticker.outline, cx, cy, w, h, cx, cy, w, h);
+  }
+  item.subj.getContext('2d').putImageData(item.result, 0, 0, x0, y0, w, h);
+  ctx.drawImage(item.subj, x0, y0, w, h, cx, cy, w, h);
+  if (v.sticker.cut) {
+    if (w === v.w && h === v.h) ctx.drawImage(v.sticker.cut, 0, 0);
+    else ctx.drawImage(v.sticker.cut, cx, cy, w, h, cx, cy, w, h);
+  }
+}
+
+// ---------- sticker outline ----------
+//
+// For every pixel, measure the exact distance to the nearest solid pixel
+// of the design (a Euclidean distance transform). Everything closer than
+// the chosen thickness becomes outline. Gaps inside the shape (between an
+// arm and a body, say) are filled, so the result is one solid sticker
+// with a single cut line around the outside.
+
+let olColour = '#ffffff';
+
+function buildOutline(result, box) {
+  const longest = Math.max(box.w, box.h);
+  const R = (+els.olThick.value / 100) * longest;
+  const lw = els.olCut.checked ? Math.max(1.5, longest / 500) : 0;
+  if (R === 0 && !lw) return null;
+  const pad = Math.ceil(R + lw) + 2;
+  const W = box.w + pad * 2, H = box.h + pad * 2, N = W * H;
+
+  // Solid pixels of the design (at least half opaque).
+  const solid = new Uint8Array(N), src = result.data, sw = result.width;
+  for (let y = 0; y < box.h; y++) {
+    for (let x = 0; x < box.w; x++) {
+      if (src[((box.y + y) * sw + box.x + x) * 4 + 3] >= 128) solid[(y + pad) * W + x + pad] = 1;
+    }
+  }
+  const dist = distanceTransform(solid, W, H);
+
+  // Outside = farther than R from the design AND reachable from the edge
+  // of the canvas. Anything else (including enclosed gaps) is sticker.
+  const outside = new Uint8Array(N), queue = new Int32Array(N);
+  let head = 0, tail = 0;
+  const seed = (p) => { if (!outside[p] && dist[p] > R) { outside[p] = 1; queue[tail++] = p; } };
+  for (let x = 0; x < W; x++) { seed(x); seed((H - 1) * W + x); }
+  for (let y = 0; y < H; y++) { seed(y * W); seed(y * W + W - 1); }
+  while (head < tail) {
+    const p = queue[head++], x = p % W;
+    if (x > 0) seed(p - 1);
+    if (x < W - 1) seed(p + 1);
+    if (p >= W) seed(p - W);
+    if (p < N - W) seed(p + W);
+  }
+
+  const col = hexToRgb(olColour);
+  let outline = null;
+  if (R > 0) {
+    const img = new ImageData(W, H), o = img.data;
+    for (let p = 0, i = 0; p < N; p++, i += 4) {
+      // Half-pixel blend along the outer edge, so it isn't jagged.
+      const a = outside[p] ? clamp01(R + 0.5 - dist[p]) : 1;
+      if (a > 0) { o[i] = col[0]; o[i + 1] = col[1]; o[i + 2] = col[2]; o[i + 3] = a * 255; }
+    }
+    outline = toCanvas(img);
+  } else {
+    outline = document.createElement('canvas');
+    outline.width = W; outline.height = H;
+  }
+
+  let cut = null;
+  if (lw) {
+    // A thin line just inside the sticker's outer edge.
+    const toOutside = distanceTransform(outside, W, H);
+    const img = new ImageData(W, H), o = img.data;
+    for (let p = 0, i = 0; p < N; p++, i += 4) {
+      if (outside[p]) continue;
+      const a = clamp01(lw + 0.5 - toOutside[p]);
+      if (a > 0) { o[i] = 255; o[i + 1] = 0; o[i + 2] = 255; o[i + 3] = a * 255; }
+    }
+    cut = toCanvas(img);
+  }
+  return { pad, outline, cut };
+}
+
+// Exact Euclidean distance from every pixel to the nearest pixel where
+// feature[p] is 1. Felzenszwalb & Huttenlocher's method: one pass down the
+// columns, one along the rows, each in linear time.
+function distanceTransform(feature, w, h) {
+  const INF = 1e20, n = Math.max(w, h);
+  const f = new Float64Array(n), d = new Float64Array(n), v = new Int32Array(n), z = new Float64Array(n + 1);
+  const out = new Float32Array(w * h);
+  const pass = (len) => {
+    let k = 0; v[0] = 0; z[0] = -INF; z[1] = INF;
+    for (let q = 1; q < len; q++) {
+      let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      while (s <= z[k]) {
+        k--;
+        s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+      }
+      k++; v[k] = q; z[k] = s; z[k + 1] = INF;
+    }
+    k = 0;
+    for (let q = 0; q < len; q++) {
+      while (z[k + 1] < q) k++;
+      d[q] = (q - v[k]) * (q - v[k]) + f[v[k]];
+    }
+  };
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) f[y] = feature[y * w + x] ? 0 : INF;
+    pass(h);
+    for (let y = 0; y < h; y++) out[y * w + x] = d[y];
+  }
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) f[x] = out[y * w + x];
+    pass(w);
+    for (let x = 0; x < w; x++) out[y * w + x] = Math.sqrt(d[x]);
+  }
+  return out;
+}
+
+function toCanvas(imageData) {
+  const c = document.createElement('canvas');
+  c.width = imageData.width; c.height = imageData.height;
+  c.getContext('2d').putImageData(imageData, 0, 0);
+  return c;
+}
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+const hexToRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+
+// Outline controls: redraw every result, a moment after the last change
+// (big images take a fraction of a second to trace).
+let olTimer;
+function outlineChanged() {
+  els.olControls.hidden = !els.olOn.checked;
+  els.olThickOut.textContent = `${els.olThick.value}%`;
+  clearTimeout(olTimer);
+  olTimer = setTimeout(() => items.forEach(render), 120);
+}
+for (const input of [els.olOn, els.olThick, els.olCut]) input.addEventListener('input', outlineChanged);
+document.querySelectorAll('.sw').forEach((btn) => btn.addEventListener('click', () => {
+  olColour = btn.dataset.col;
+  document.querySelectorAll('.sw').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+  els.olCustom.classList.remove('on');
+  outlineChanged();
+}));
+els.olCustom.addEventListener('input', () => {
+  olColour = els.olCustom.value;
+  document.querySelectorAll('.sw').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+  els.olCustom.classList.add('on');
+  outlineChanged();
+});
 
 // ---------- touch-up brush ----------
 //
@@ -417,14 +598,14 @@ function attachBrush(item) {
     const offX = (rect.width - canvas.width * scale) / 2;
     const offY = (rect.height - canvas.height * scale) / 2;
     return {
-      x: (e.clientX - rect.left - offX) / scale + item.box.x,
-      y: (e.clientY - rect.top - offY) / scale + item.box.y,
+      x: (e.clientX - rect.left - offX) / scale - item.view.pad + item.view.x,
+      y: (e.clientY - rect.top - offY) / scale - item.view.pad + item.view.y,
       scale, rect,
     };
   };
 
   const moveRing = (e) => {
-    if (!item.box) return;
+    if (!item.view) return;
     const { scale, rect } = toImage(e);
     const size = +$('brushSize').value;
     const parent = ring.parentElement.getBoundingClientRect();
@@ -481,7 +662,8 @@ function attachBrush(item) {
     saveHistory(item, stroke);
     stroke = null;
     lastEdited = item;
-    if (els.crop.checked) render(item);   // the subject's outline may have changed
+    // The subject's shape may have changed: re-crop / re-trace the outline.
+    if (els.crop.checked || els.olOn.checked) render(item);
     updateButtons();
   };
   canvas.addEventListener('pointerup', end);
@@ -510,7 +692,7 @@ function attachBrush(item) {
       item.restore.set(before.restore.subarray(y * w + x0, y * w + x1), y * w + x0);
     }
     compose(item, x0, y0, x1, y1);
-    item.out.getContext('2d').putImageData(item.result, -item.box.x, -item.box.y, x0, y0, x1 - x0, y1 - y0);
+    paintView(item, x0, y0, x1, y1);
   }
 
   function dab(cx, cy, e) {
@@ -533,8 +715,7 @@ function attachBrush(item) {
       }
     }
     compose(item, x0, y0, x1, y1);
-    const bx = item.box;
-    item.out.getContext('2d').putImageData(item.result, -bx.x, -bx.y, x0, y0, x1 - x0, y1 - y0);
+    paintView(item, x0, y0, x1, y1);
     stroke.x0 = Math.min(stroke.x0, x0); stroke.y0 = Math.min(stroke.y0, y0);
     stroke.x1 = Math.max(stroke.x1, x1); stroke.y1 = Math.max(stroke.y1, y1);
   }
@@ -569,7 +750,7 @@ function undo(item) {
 }
 
 function outName(name) {
-  return name.replace(/\.[^.]+$/, '') + '-nobg.png';
+  return name.replace(/\.[^.]+$/, '') + (els.olOn.checked ? '-sticker.png' : '-nobg.png');
 }
 
 async function saveItem(item) {

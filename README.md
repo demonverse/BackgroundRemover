@@ -19,6 +19,11 @@ Then, in either mode, the **touch-up brush** lets you erase leftover bits or res
 the cutout took by painting on the result. Hold Shift for straight lines; Ctrl+Z undoes. Touch-ups survive re-runs and
 slider changes.
 
+**Sticker outline** adds a die-cut border that follows the shape, ready to print: thickness
+(as a % of the sticker's size), white, black or any colour, and an optional magenta cut line.
+It uses an exact distance transform at full resolution, and fills gaps inside the shape so
+the result is one sticker with a single cut line around the outside.
+
 ## Privacy
 
 Everything runs locally in the browser tab. The model files are hosted in this repo
