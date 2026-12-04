@@ -14,6 +14,7 @@ const els = {
   paperControls: $('paperControls'), tol: $('tol'), soft: $('soft'),
   tolOut: $('tolOut'), softOut: $('softOut'), edgesOnly: $('edgesOnly'),
   crop: $('crop'), darkPreview: $('darkPreview'),
+  despeck: $('despeck'), speckSize: $('speckSize'), speckOut: $('speckOut'), speckSizeBox: $('speckSizeBox'),
   olOn: $('olOn'), olControls: $('olControls'), olThick: $('olThick'), olThickOut: $('olThickOut'),
   olCut: $('olCut'), olCustom: $('olCustom'),
   bgSwatch: $('bgSwatch'), bgLabel: $('bgLabel'),
@@ -70,7 +71,8 @@ function addItem(name, bitmap) {
   Object.assign(item, {
     el, orig, out,
     origData: octx.getImageData(0, 0, bitmap.width, bitmap.height),
-    base: null,                                    // cutout from the last run
+    raw: null,                                     // cutout from the last run
+    base: null,                                    // the same, with tiny specks removed
     erase: new Uint8Array(bitmap.width * bitmap.height),   // brush: 0-255 how much rubbed out
     restore: new Uint8Array(bitmap.width * bitmap.height), // brush: 0-255 how much painted back
     history: [],                                   // undo steps (changed regions only)
@@ -146,6 +148,71 @@ for (const input of [els.tol, els.soft, els.edgesOnly]) {
   });
 }
 els.crop.addEventListener('change', () => items.forEach(render));
+
+let speckTimer;
+function speckChanged() {
+  els.speckSizeBox.hidden = !els.despeck.checked;
+  els.speckOut.textContent = `${els.speckSize.value}%`;
+  clearTimeout(speckTimer);
+  speckTimer = setTimeout(() => {
+    let removed = 0;
+    for (const item of items) {
+      if (!item.raw) continue;
+      item.base = despeckle(item.raw);
+      removed += item.base.specks || 0;
+      compose(item, 0, 0, item.base.width, item.base.height);
+      render(item);
+    }
+    if (!busy && items.some((i) => i.raw)) {
+      setStatus(els.despeck.checked ? `Removed ${removed} tiny speck${removed === 1 ? '' : 's'}.` : 'Speck removal off.');
+    }
+  }, 120);
+}
+els.despeck.addEventListener('input', speckChanged);
+els.speckSize.addEventListener('input', speckChanged);
+
+// Remove stray blobs: groups of touching visible pixels much smaller than
+// the biggest one. Returns a copy; the original cutout is kept so the
+// setting can be changed or turned off later.
+function despeckle(src) {
+  const { width: w, height: h } = src;
+  const out = new ImageData(new Uint8ClampedArray(src.data), w, h);
+  out.specks = 0;
+  if (!els.despeck.checked) return out;
+  const d = out.data, N = w * h;
+  const label = new Int32Array(N);     // 0 = not visited / transparent
+  const queue = new Int32Array(N);
+  const sizes = [0];
+  for (let start = 0; start < N; start++) {
+    if (label[start] || d[start * 4 + 3] <= 24) continue;
+    const id = sizes.length;
+    let head = 0, tail = 0;
+    label[start] = id; queue[tail++] = start;
+    while (head < tail) {
+      const p = queue[head++], x = p % w, y = (p - x) / w;
+      // 8 neighbours, so diagonal pixels count as touching.
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= w || (dx === 0 && dy === 0)) continue;
+          const q = ny * w + nx;
+          if (!label[q] && d[q * 4 + 3] > 24) { label[q] = id; queue[tail++] = q; }
+        }
+      }
+    }
+    sizes.push(tail);
+  }
+  let biggest = 0;   // (a loop, not Math.max(...sizes): a noisy image can have 100,000+ blobs)
+  for (const n of sizes) if (n > biggest) biggest = n;
+  const limit = biggest * (+els.speckSize.value / 100);
+  const drop = sizes.map((n, id) => id > 0 && n < limit);
+  out.specks = drop.filter(Boolean).length;
+  if (!out.specks) return out;
+  for (let p = 0; p < N; p++) if (drop[label[p]]) d[p * 4 + 3] = 0;
+  return out;
+}
 els.darkPreview.addEventListener('change', () => items.forEach((i) => applyPreviewBg(i.el)));
 els.runAll.addEventListener('click', () => processItems(items));
 els.saveAll.addEventListener('click', saveAll);
@@ -185,10 +252,11 @@ async function processItems(list, forceMode = mode) {
       if (forceMode === 'ai') {
         setStatus(`AI cutout ${n + 1} of ${list.length}…`);
         await nextFrame();
-        item.base = await aiCutout(item, list.length > 1 ? `${n + 1}/${list.length}` : '');
+        item.raw = await aiCutout(item, list.length > 1 ? `${n + 1}/${list.length}` : '');
       } else {
-        item.base = paperCutout(item);
+        item.raw = paperCutout(item);
       }
+      item.base = despeckle(item.raw);
       item.resultMode = forceMode;
       item.el.classList.remove('sel');
       // Brush touch-ups are kept and laid over the new cutout.

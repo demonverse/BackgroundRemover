@@ -24,6 +24,10 @@ slider changes.
 It uses an exact distance transform at full resolution, and fills gaps inside the shape so
 the result is one sticker with a single cut line around the outside.
 
+**Remove tiny specks** (on by default) clears stray dots and dust: any blob of touching pixels
+smaller than a set % of the biggest blob. The raw cutout is kept, so it can be changed or turned
+off, and the restore brush can still paint anything back.
+
 ## Privacy
 
 Everything runs locally in the browser tab. The model files are hosted in this repo
