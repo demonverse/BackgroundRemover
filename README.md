@@ -1,0 +1,44 @@
+# 228 Zine background remover
+
+A free background remover that runs entirely in your browser. There's no sign-up, no cookies, no analytics, and no uploads.
+
+**Use it:** https://demonverse.github.io/bg-remover/
+
+## Two modes
+
+- **photo · AI cutout**: for people, pets, products, and stickers on walls. Uses the
+  [@imgly/background-removal](https://github.com/imgly/background-removal-js) model
+  (ISNet, run with ONNX Runtime WebAssembly). The model (~90 MB) is downloaded once
+  from this site and cached by the browser.
+- **scan · paper remover**: for drawings and line art on paper or a flat colour.
+  Pixels close to the background colour turn transparent, with a soft edge and halo
+  cleanup. By default it only removes background touching the image border, so white
+  areas inside a drawing are kept.
+
+## Privacy
+
+Everything runs locally in the browser tab. The model files are hosted in this repo
+(`data/`), not on a CDN, and the page's Content-Security-Policy blocks connections to
+any other server. Saved PNGs contain no EXIF/location data.
+
+## Files
+
+- `index.html`, `app.js`: the page
+- `vendor/bgremoval.js`: the bundled library (built)
+- `data/`: model + ONNX runtime wasm, split into chunks (built)
+- `scripts/build.mjs`: rebuilds `vendor/` and `data/` from `node_modules`
+- `fonts/`: Share Tech Mono (SIL Open Font License, `fonts/OFL.txt`)
+
+Rebuild:
+
+```
+npm install
+npm run build
+```
+
+The library is pinned to 1.4.5 because that's the newest model-data package on npm.
+
+## Licence
+
+AGPL-3.0 (see `LICENSE.md`), the same licence as @imgly/background-removal, which this
+page bundles. Share Tech Mono is under the SIL OFL.
