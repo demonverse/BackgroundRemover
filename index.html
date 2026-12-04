@@ -116,7 +116,11 @@
   #brushBar .size output { color: var(--lime); min-width: 3ch; }
   #brushBar .size input { width: 140px; }
   #brushBar .hint { flex-basis: 100%; }
-  body.brushing .view.out canvas { cursor: none; touch-action: none; }
+  body.brushing .view.out canvas { cursor: none; }
+  /* The result takes every touch, so a pinch zooms the picture instead of the page. */
+  .view.out { overflow: hidden; }
+  .view.out canvas { touch-action: none; transform-origin: 0 0; }
+  .view .fit { position: absolute; top: 4px; right: 4px; padding: 2px 10px; background: #0a0a0add; z-index: 2; }
   .ring {
     position: absolute; pointer-events: none; border-radius: 50%; display: none;
     border: 1px solid #fff; box-shadow: 0 0 0 1px #000; transform: translate(-50%, -50%);
@@ -229,7 +233,7 @@
     <label class="size">size <output id="brushOut">30</output>
       <input type="range" id="brushSize" min="4" max="150" value="30">
     </label>
-    <span class="hint">paint on the result · erase rubs out leftovers · restore brings the original back · Shift+drag for a straight line, Shift+click to join from the last stroke · Ctrl+Z undo</span>
+    <span class="hint">paint on the result · erase rubs out leftovers · restore brings the original back · Shift+drag for a straight line, Shift+click to join from the last stroke · Ctrl+Z undo · pinch (or Ctrl+scroll) to zoom in for fiddly bits</span>
   </div>
 
   <div id="list"></div>
@@ -239,6 +243,6 @@
     <p>Saved PNGs carry no camera or location data (EXIF). <a href="https://github.com/demonverse/BackgroundRemover">Source code</a> · AI cutout by <a href="https://github.com/imgly/background-removal-js">@imgly/background-removal</a> (AGPL-3.0) · from <a href="https://228zine.com/">228 Zine</a></p>
   </div>
 </div>
-<script type="module" src="app.js?v=64998af43c"></script>
+<script type="module" src="app.js?v=0964630808"></script>
 </body>
 </html>

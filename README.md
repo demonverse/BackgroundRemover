@@ -17,7 +17,8 @@ A free background remover that runs entirely in your browser. There's no sign-up
 
 Then, in either mode, the **touch-up brush** lets you erase leftover bits or restore parts
 the cutout took by painting on the result. Hold Shift for straight lines; Ctrl+Z undoes. Touch-ups survive re-runs and
-slider changes.
+slider changes. Pinch (or Ctrl+scroll / trackpad pinch) zooms into the result for fiddly bits;
+two fingers pan, and "fit" zooms back out.
 
 **Sticker outline** adds a die-cut border that follows the shape, ready to print: thickness
 (as a % of the sticker's size), white, black or any colour, and an optional magenta cut line.

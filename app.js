@@ -60,7 +60,7 @@ function addItem(name, bitmap) {
     </div>
     <div class="views">
       <div class="view orig"><span>original</span><canvas></canvas></div>
-      <div class="view out"><span>result</span><canvas></canvas><div class="ring"></div></div>
+      <div class="view out"><span>result</span><canvas></canvas><div class="ring"></div><button class="act fit" hidden title="Show the whole picture again">fit</button></div>
     </div>`;
   el.querySelector('.name').textContent = `${name} · ${bitmap.width}×${bitmap.height}`;
   const [orig, out] = el.querySelectorAll('canvas');
@@ -88,6 +88,7 @@ function addItem(name, bitmap) {
       const big = el.classList.toggle('big');
       btn.textContent = big ? 'shrink' : 'enlarge';
       if (big) el.scrollIntoView({ block: 'start' });
+      item.applyZoom();
     }
     if (act === 'save') saveItem(item);
     if (act === 'remove') removeItem(item);
@@ -441,6 +442,7 @@ function render(item) {
   item.view = { ...box, pad, sticker };
   item.out.width = box.w + pad * 2; item.out.height = box.h + pad * 2;
   paintView(item, box.x, box.y, box.x + box.w, box.y + box.h);
+  item.applyZoom?.();   // the size may have changed: keep the zoom in bounds
 }
 
 // Redraw part of the visible canvas (given in image pixels): outline at
@@ -684,10 +686,84 @@ function attachBrush(item) {
     return { scale, rect };
   };
 
+  // ----- zoom + pan (pinch on phones, Ctrl+scroll / trackpad pinch on laptops)
+  //
+  // The canvas is scaled with a CSS transform inside its box. toImage()
+  // reads the transformed position, so brushing stays accurate at any zoom.
+  const zoom = { s: 1, tx: 0, ty: 0 };
+  const fitBtn = item.el.querySelector('.fit');
+  const MAX_ZOOM = 12;
+  function applyZoom() {
+    const w = canvas.offsetWidth, h = canvas.offsetHeight;
+    zoom.s = Math.min(MAX_ZOOM, Math.max(1, zoom.s));
+    // Keep the picture covering its box: no panning off into empty space.
+    zoom.tx = Math.min(0, Math.max(w - w * zoom.s, zoom.tx));
+    zoom.ty = Math.min(0, Math.max(h - h * zoom.s, zoom.ty));
+    canvas.style.transform = zoom.s === 1 ? '' : `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.s})`;
+    fitBtn.hidden = zoom.s === 1;
+  }
+  item.applyZoom = applyZoom;
+  fitBtn.addEventListener('click', () => { zoom.s = 1; zoom.tx = 0; zoom.ty = 0; applyZoom(); });
+
+  // Zoom to scale s, keeping the screen point (cx, cy) over the same spot
+  // of the picture (local = that spot in unzoomed canvas pixels).
+  function zoomAround(s, cx, cy, local) {
+    const r = canvas.getBoundingClientRect();
+    const originX = r.left - zoom.tx, originY = r.top - zoom.ty;   // untransformed corner
+    zoom.s = Math.min(MAX_ZOOM, Math.max(1, s));
+    zoom.tx = cx - originX - local.x * zoom.s;
+    zoom.ty = cy - originY - local.y * zoom.s;
+    applyZoom();
+  }
+  const localPoint = (cx, cy) => {
+    const r = canvas.getBoundingClientRect();
+    return { x: (cx - r.left) / zoom.s, y: (cy - r.top) / zoom.s };
+  };
+
+  canvas.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey || !item.result) return;   // plain scrolling still scrolls the page
+    e.preventDefault();
+    // Trackpad pinches send small steps; a mouse wheel notch is ~100, so
+    // cap it (at most ~1.6x per notch).
+    const step = Math.max(-50, Math.min(50, e.deltaY));
+    zoomAround(zoom.s * Math.exp(-step * 0.01), e.clientX, e.clientY, localPoint(e.clientX, e.clientY));
+  }, { passive: false });
+
+  const pointers = new Map();   // finger/mouse id -> latest position
+  let gesture = null;           // { kind: 'pinch' | 'pan' | 'scroll', ... }
+
+  const startPinch = () => {
+    const [a, b] = [...pointers.values()];
+    const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+    gesture = { kind: 'pinch', dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: zoom.s, local: localPoint(mx, my) };
+  };
+
   canvas.addEventListener('pointerdown', (e) => {
-    if (tool === 'off' || !item.result || busy) return;
+    if (!item.result) return;
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointers.size === 2) {
+      // Second finger: it's a pinch, not a brush stroke. Cancel the dab
+      // the first finger already made.
+      if (stroke) { revertStroke(); stroke = null; }
+      startPinch();
+      return;
+    }
+    if (pointers.size > 2 || gesture) return;
+
+    if (tool === 'off' || busy) {
+      if (zoom.s > 1) gesture = { kind: 'pan', x: e.clientX, y: e.clientY, tx: zoom.tx, ty: zoom.ty };
+      // The canvas takes all touches (so pinches reach us), so scroll the
+      // page by hand when you're just swiping past it.
+      else if (e.pointerType === 'touch') gesture = { kind: 'scroll', y: e.clientY };
+      return;
+    }
+    beginStroke(e);
+  });
+
+  function beginStroke(e) {
     const { x, y } = toImage(e);
     stroke = {
       before: { erase: item.erase.slice(), restore: item.restore.slice() },
@@ -703,9 +779,29 @@ function attachBrush(item) {
       dab(x, y, e);
     }
     stroke.lastX = x; stroke.lastY = y;
-  });
+  }
+
   canvas.addEventListener('pointermove', (e) => {
     moveRing(e);
+    if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (gesture?.kind === 'pinch') {
+      if (pointers.size < 2) return;
+      const [a, b] = [...pointers.values()];
+      const s = gesture.s * Math.hypot(a.x - b.x, a.y - b.y) / gesture.dist;
+      zoomAround(s, (a.x + b.x) / 2, (a.y + b.y) / 2, gesture.local);
+      return;
+    }
+    if (gesture?.kind === 'pan') {
+      zoom.tx = gesture.tx + e.clientX - gesture.x;
+      zoom.ty = gesture.ty + e.clientY - gesture.y;
+      applyZoom();
+      return;
+    }
+    if (gesture?.kind === 'scroll') {
+      window.scrollBy(0, gesture.y - e.clientY);
+      gesture.y = e.clientY;
+      return;
+    }
     if (!stroke) return;
     const { x, y } = toImage(e);
     if (stroke.line) {
@@ -734,8 +830,18 @@ function attachBrush(item) {
     if (els.crop.checked || els.olOn.checked) render(item);
     updateButtons();
   };
-  canvas.addEventListener('pointerup', end);
-  canvas.addEventListener('pointercancel', end);
+  const release = (e) => {
+    pointers.delete(e.pointerId);
+    if (gesture) {
+      // A pinch ends when the fingers come off; a finger left behind
+      // doesn't start painting.
+      if (!pointers.size) gesture = null;
+      return;
+    }
+    end(e);
+  };
+  canvas.addEventListener('pointerup', release);
+  canvas.addEventListener('pointercancel', release);
 
   // Brush size is set in screen pixels, so it feels the same at any zoom.
   const brushRadius = (e) => (+$('brushSize').value / 2) / toImage(e).scale;
