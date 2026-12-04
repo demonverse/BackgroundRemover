@@ -16,7 +16,7 @@ A free background remover that runs entirely in your browser. There's no sign-up
   areas inside a drawing are kept.
 
 Then, in either mode, the **touch-up brush** lets you erase leftover bits or restore parts
-the cutout took by painting on the result. Ctrl+Z undoes. Touch-ups survive re-runs and
+the cutout took by painting on the result. Hold Shift for straight lines; Ctrl+Z undoes. Touch-ups survive re-runs and
 slider changes.
 
 ## Privacy

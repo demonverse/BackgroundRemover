@@ -443,24 +443,41 @@ function attachBrush(item) {
     stroke = {
       before: { erase: item.erase.slice(), restore: item.restore.slice() },
       x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, lastX: x, lastY: y,
+      line: null,
     };
-    dab(x, y, e);
+    if (e.shiftKey) {
+      // Straight line from where you pressed. (If you don't drag, it
+      // becomes a Shift+click on release: see end().)
+      stroke.line = { ax: x, ay: y, sx: e.clientX, sy: e.clientY, moved: false };
+      dab(x, y, e);
+    } else {
+      dab(x, y, e);
+    }
+    stroke.lastX = x; stroke.lastY = y;
   });
   canvas.addEventListener('pointermove', (e) => {
     moveRing(e);
     if (!stroke) return;
     const { x, y } = toImage(e);
-    // Fill in between pointer events so fast strokes don't leave dots.
-    const r = brushRadius(e);
-    const dist = Math.hypot(x - stroke.lastX, y - stroke.lastY);
-    const steps = Math.max(1, Math.ceil(dist / Math.max(1, r / 3)));
-    for (let s = 1; s <= steps; s++) {
-      dab(stroke.lastX + (x - stroke.lastX) * s / steps, stroke.lastY + (y - stroke.lastY) * s / steps, e);
+    if (stroke.line) {
+      // A few screen pixels of wobble still counts as a click.
+      if (Math.hypot(e.clientX - stroke.line.sx, e.clientY - stroke.line.sy) > 4) stroke.line.moved = true;
+      // The line follows the pointer: undo this stroke so far, redraw it.
+      revertStroke();
+      paintLine(stroke.line.ax, stroke.line.ay, x, y, e);
+    } else {
+      paintLine(stroke.lastX, stroke.lastY, x, y, e);
     }
     stroke.lastX = x; stroke.lastY = y;
   });
-  const end = () => {
+  const end = (e) => {
     if (!stroke) return;
+    // Shift+click (no drag): join on from where the last stroke ended.
+    if (stroke.line && !stroke.line.moved && item.lastEnd) {
+      revertStroke();
+      paintLine(item.lastEnd.x, item.lastEnd.y, stroke.lastX, stroke.lastY, e);
+    }
+    item.lastEnd = { x: stroke.lastX, y: stroke.lastY };
     saveHistory(item, stroke);
     stroke = null;
     lastEdited = item;
@@ -472,6 +489,29 @@ function attachBrush(item) {
 
   // Brush size is set in screen pixels, so it feels the same at any zoom.
   const brushRadius = (e) => (+$('brushSize').value / 2) / toImage(e).scale;
+
+  // Dabs spaced a third of the brush apart, so lines come out smooth
+  // rather than as a row of dots.
+  function paintLine(ax, ay, bx, by, e) {
+    const r = brushRadius(e);
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay) / Math.max(1, r / 3)));
+    for (let s = 0; s <= steps; s++) {
+      dab(ax + (bx - ax) * s / steps, ay + (by - ay) * s / steps, e);
+    }
+  }
+
+  // Put the masks back to how they were before this stroke began.
+  function revertStroke() {
+    const { x0, y0, x1, y1, before } = stroke;
+    if (x1 < 0) return;
+    const w = item.base.width;
+    for (let y = y0; y < y1; y++) {
+      item.erase.set(before.erase.subarray(y * w + x0, y * w + x1), y * w + x0);
+      item.restore.set(before.restore.subarray(y * w + x0, y * w + x1), y * w + x0);
+    }
+    compose(item, x0, y0, x1, y1);
+    item.out.getContext('2d').putImageData(item.result, -item.box.x, -item.box.y, x0, y0, x1 - x0, y1 - y0);
+  }
 
   function dab(cx, cy, e) {
     const R = brushRadius(e);
