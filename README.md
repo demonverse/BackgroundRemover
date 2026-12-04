@@ -49,6 +49,9 @@ npm install
 npm run build
 ```
 
+After changing `app.js`, run `npm run stamp` before committing. It updates the `?v=` on the
+script tag so browsers load the new version instead of a cached old one.
+
 The library is pinned to 1.4.5 because that's the newest model-data package on npm.
 
 ## Licence

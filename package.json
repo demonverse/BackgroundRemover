@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "description": "228 Zine background remover: free, in-browser, no tracking",
   "scripts": {
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "stamp": "node scripts/stamp.mjs"
   },
   "license": "AGPL-3.0-only",
   "type": "commonjs",
