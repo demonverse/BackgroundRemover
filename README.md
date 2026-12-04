@@ -2,7 +2,7 @@
 
 A free background remover that runs entirely in your browser. There's no sign-up, no cookies, no analytics, and no uploads.
 
-**Use it:** https://demonverse.github.io/bg-remover/
+**Use it:** https://demonverse.github.io/BackgroundRemover/
 
 ## Two modes
 
