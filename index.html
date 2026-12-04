@@ -39,7 +39,9 @@
     border: 1px dashed var(--turq); padding: 34px 16px; text-align: center;
     cursor: pointer; background: var(--panel); transition: background .15s;
   }
+  #drop { display: block; }   /* a <label> is inline by default; its padding spilled over the tagline */
   #drop.over { background: #062a29; }
+  [hidden] { display: none !important; }   /* otherwise display:grid/flex rules beat the hidden attribute */
   #drop strong { color: var(--turq); font-weight: normal; }
   #file { display: none; }
 
