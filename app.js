@@ -48,29 +48,48 @@ function addItem(name, bitmap) {
     <div class="head">
       <span class="name"></span>
       <span class="bar" style="margin:0">
-        <button class="act" data-act="run">redo</button>
+        <button class="act" data-act="run" title="Run the background removal again">re-run</button>
+        <button class="act" data-act="undo" disabled title="Undo the last brush stroke (Ctrl+Z)">undo</button>
+        <button class="act" data-act="big" title="Show the result large, for detailed touch-ups">enlarge</button>
         <button class="act" data-act="save" disabled>download PNG</button>
         <button class="act" data-act="remove">✕</button>
       </span>
     </div>
     <div class="views">
       <div class="view orig"><span>original</span><canvas></canvas></div>
-      <div class="view out"><span>result</span><canvas></canvas></div>
+      <div class="view out"><span>result</span><canvas></canvas><div class="ring"></div></div>
     </div>`;
   el.querySelector('.name').textContent = `${name} · ${bitmap.width}×${bitmap.height}`;
   const [orig, out] = el.querySelectorAll('canvas');
   orig.width = bitmap.width; orig.height = bitmap.height;
-  orig.getContext('2d').drawImage(bitmap, 0, 0);
+  const octx = orig.getContext('2d', { willReadFrequently: true });
+  octx.drawImage(bitmap, 0, 0);
   out.width = bitmap.width; out.height = bitmap.height;
-  Object.assign(item, { el, orig, out });
+  Object.assign(item, {
+    el, orig, out,
+    origData: octx.getImageData(0, 0, bitmap.width, bitmap.height),
+    base: null,                                    // cutout from the last run
+    erase: new Uint8Array(bitmap.width * bitmap.height),   // brush: 0-255 how much rubbed out
+    restore: new Uint8Array(bitmap.width * bitmap.height), // brush: 0-255 how much painted back
+    history: [],                                   // undo steps (changed regions only)
+    box: null,                                     // crop box shown in the result canvas
+  });
 
   el.addEventListener('click', (e) => {
-    const act = e.target.closest('button')?.dataset.act;
+    const btn = e.target.closest('button');
+    const act = btn?.dataset.act;
     if (act === 'run') processItems([item]);
+    if (act === 'undo') undo(item);
+    if (act === 'big') {
+      const big = el.classList.toggle('big');
+      btn.textContent = big ? 'shrink' : 'enlarge';
+      if (big) el.scrollIntoView({ block: 'start' });
+    }
     if (act === 'save') saveItem(item);
     if (act === 'remove') removeItem(item);
   });
   orig.addEventListener('click', (e) => pickColour(item, e));
+  attachBrush(item);
 
   applyPreviewBg(el);
   els.list.append(el);
@@ -82,6 +101,7 @@ function removeItem(item) {
   item.bitmap.close?.();
   items = items.filter((i) => i !== item);
   if (selected === item) selected = null;
+  if (lastEdited === item) lastEdited = null;
   showPick();
   updateButtons();
 }
@@ -140,7 +160,9 @@ function updateButtons() {
   for (const i of items) {
     i.el.querySelector('[data-act=save]').disabled = busy || !i.result;
     i.el.querySelector('[data-act=run]').disabled = busy;
+    i.el.querySelector('[data-act=undo]').disabled = !i.history.length;
   }
+  $('brushBar').hidden = !items.some((i) => i.result);
 }
 
 function setStatus(html, isError = false) {
@@ -161,12 +183,15 @@ async function processItems(list, forceMode = mode) {
       if (forceMode === 'ai') {
         setStatus(`AI cutout ${n + 1} of ${list.length}…`);
         await nextFrame();
-        item.result = await aiCutout(item, list.length > 1 ? `${n + 1}/${list.length}` : '');
+        item.base = await aiCutout(item, list.length > 1 ? `${n + 1}/${list.length}` : '');
       } else {
-        item.result = paperCutout(item);
+        item.base = paperCutout(item);
       }
       item.resultMode = forceMode;
       item.el.classList.remove('sel');
+      // Brush touch-ups are kept and laid over the new cutout.
+      item.result ??= new ImageData(item.base.width, item.base.height);
+      compose(item, 0, 0, item.base.width, item.base.height);
       render(item);
     }
     setStatus(forceMode === 'ai'
@@ -216,8 +241,7 @@ async function aiCutout(item, counter) {
 
 function paperCutout(item) {
   const { width: w, height: h } = item.orig;
-  const src = item.orig.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h);
-  const d = src.data;
+  const d = item.origData.data;
   const bg = item.pick || borderColour(d, w, h);
   const tol = +els.tol.value;
   const soft = +els.soft.value;
@@ -294,8 +318,8 @@ function pickColour(item, e) {
   const x = Math.floor((e.clientX - r.left - offX) / scale);
   const y = Math.floor((e.clientY - r.top - offY) / scale);
   if (x < 0 || y < 0 || x >= item.orig.width || y >= item.orig.height) return;
-  const px = item.orig.getContext('2d').getImageData(x, y, 1, 1).data;
-  item.pick = [px[0], px[1], px[2]];
+  const i = (y * item.orig.width + x) * 4, px = item.origData.data;
+  item.pick = [px[i], px[i + 1], px[i + 2]];
   selected = item;
   if (mode !== 'paper') document.querySelector('.mode[data-mode=paper]').click();
   else if (!busy) processItems([item], 'paper');
@@ -331,8 +355,177 @@ function cropBox(img) {
 function render(item) {
   if (!item.result) return;
   const box = els.crop.checked ? cropBox(item.result) : { x: 0, y: 0, w: item.result.width, h: item.result.height };
+  item.box = box;
   item.out.width = box.w; item.out.height = box.h;
   item.out.getContext('2d').putImageData(item.result, -box.x, -box.y);
+}
+
+// ---------- touch-up brush ----------
+//
+// The brush never changes the cutout itself. It paints into two masks per
+// image (erase, restore), and compose() lays them over the cutout. That
+// way re-running the removal or moving a slider keeps your touch-ups.
+
+let tool = 'off';
+let lastEdited = null;
+
+document.querySelectorAll('.tool').forEach((btn) => btn.addEventListener('click', () => {
+  tool = btn.dataset.tool;
+  document.querySelectorAll('.tool').forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+  document.body.classList.toggle('brushing', tool !== 'off');
+}));
+$('brushSize').addEventListener('input', () => { $('brushOut').textContent = $('brushSize').value; });
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && lastEdited && !e.target.matches('input')) {
+    e.preventDefault();
+    undo(lastEdited);
+  }
+});
+
+// Rebuild result pixels in a rectangle from: cutout + restore + erase.
+function compose(item, x0, y0, x1, y1) {
+  const w = item.base.width;
+  const b = item.base.data, o = item.origData.data, r = item.result.data;
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const p = y * w + x, i = p * 4;
+      const rs = item.restore[p] / 255, er = item.erase[p] / 255;
+      let a = b[i + 3];
+      if (rs > 0) {
+        a += (o[i + 3] - a) * rs;
+        r[i] = b[i] + (o[i] - b[i]) * rs;
+        r[i + 1] = b[i + 1] + (o[i + 1] - b[i + 1]) * rs;
+        r[i + 2] = b[i + 2] + (o[i + 2] - b[i + 2]) * rs;
+      } else {
+        r[i] = b[i]; r[i + 1] = b[i + 1]; r[i + 2] = b[i + 2];
+      }
+      r[i + 3] = a * (1 - er);
+    }
+  }
+}
+
+function attachBrush(item) {
+  const canvas = item.out;
+  const ring = item.el.querySelector('.ring');
+  let stroke = null;   // { before: {erase, restore}, x0, y0, x1, y1, lastX, lastY }
+
+  // Screen position -> full-image pixel position (the canvas is scaled to
+  // fit, letterboxed by object-fit: contain, and maybe cropped).
+  const toImage = (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+    const offX = (rect.width - canvas.width * scale) / 2;
+    const offY = (rect.height - canvas.height * scale) / 2;
+    return {
+      x: (e.clientX - rect.left - offX) / scale + item.box.x,
+      y: (e.clientY - rect.top - offY) / scale + item.box.y,
+      scale, rect,
+    };
+  };
+
+  const moveRing = (e) => {
+    if (!item.box) return;
+    const { scale, rect } = toImage(e);
+    const size = +$('brushSize').value;
+    const parent = ring.parentElement.getBoundingClientRect();
+    Object.assign(ring.style, {
+      width: `${size}px`, height: `${size}px`,
+      left: `${e.clientX - parent.left}px`, top: `${e.clientY - parent.top}px`,
+    });
+    return { scale, rect };
+  };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (tool === 'off' || !item.result || busy) return;
+    e.preventDefault();
+    canvas.setPointerCapture(e.pointerId);
+    const { x, y } = toImage(e);
+    stroke = {
+      before: { erase: item.erase.slice(), restore: item.restore.slice() },
+      x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, lastX: x, lastY: y,
+    };
+    dab(x, y, e);
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    moveRing(e);
+    if (!stroke) return;
+    const { x, y } = toImage(e);
+    // Fill in between pointer events so fast strokes don't leave dots.
+    const r = brushRadius(e);
+    const dist = Math.hypot(x - stroke.lastX, y - stroke.lastY);
+    const steps = Math.max(1, Math.ceil(dist / Math.max(1, r / 3)));
+    for (let s = 1; s <= steps; s++) {
+      dab(stroke.lastX + (x - stroke.lastX) * s / steps, stroke.lastY + (y - stroke.lastY) * s / steps, e);
+    }
+    stroke.lastX = x; stroke.lastY = y;
+  });
+  const end = () => {
+    if (!stroke) return;
+    saveHistory(item, stroke);
+    stroke = null;
+    lastEdited = item;
+    if (els.crop.checked) render(item);   // the subject's outline may have changed
+    updateButtons();
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+
+  // Brush size is set in screen pixels, so it feels the same at any zoom.
+  const brushRadius = (e) => (+$('brushSize').value / 2) / toImage(e).scale;
+
+  function dab(cx, cy, e) {
+    const R = brushRadius(e);
+    const w = item.base.width, h = item.base.height;
+    const x0 = Math.max(0, Math.floor(cx - R)), x1 = Math.min(w, Math.ceil(cx + R) + 1);
+    const y0 = Math.max(0, Math.floor(cy - R)), y1 = Math.min(h, Math.ceil(cy + R) + 1);
+    if (x0 >= x1 || y0 >= y1) return;
+    const [add, sub] = tool === 'erase' ? [item.erase, item.restore] : [item.restore, item.erase];
+    const hard = R * 0.6;   // solid centre, soft outer 40%
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const d = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+        if (d > R) continue;
+        const s = d <= hard ? 1 : 1 - (d - hard) / (R - hard);
+        const p = y * w + x;
+        const v = Math.round(s * 255);
+        if (v > add[p]) add[p] = v;
+        sub[p] = Math.round(sub[p] * (1 - s));
+      }
+    }
+    compose(item, x0, y0, x1, y1);
+    const bx = item.box;
+    item.out.getContext('2d').putImageData(item.result, -bx.x, -bx.y, x0, y0, x1 - x0, y1 - y0);
+    stroke.x0 = Math.min(stroke.x0, x0); stroke.y0 = Math.min(stroke.y0, y0);
+    stroke.x1 = Math.max(stroke.x1, x1); stroke.y1 = Math.max(stroke.y1, y1);
+  }
+}
+
+// Keep only the changed rectangle of each stroke, to save memory.
+function saveHistory(item, stroke) {
+  if (stroke.x1 < 0) return;
+  const { x0, y0, x1, y1 } = stroke;
+  const w = item.base.width, rw = x1 - x0;
+  const erase = new Uint8Array(rw * (y1 - y0)), restore = new Uint8Array(rw * (y1 - y0));
+  for (let y = y0; y < y1; y++) {
+    erase.set(stroke.before.erase.subarray(y * w + x0, y * w + x1), (y - y0) * rw);
+    restore.set(stroke.before.restore.subarray(y * w + x0, y * w + x1), (y - y0) * rw);
+  }
+  item.history.push({ x0, y0, x1, y1, erase, restore });
+  if (item.history.length > 40) item.history.shift();
+}
+
+function undo(item) {
+  const step = item.history.pop();
+  if (!step || !item.result) return;
+  const { x0, y0, x1, y1, erase, restore } = step;
+  const w = item.base.width, rw = x1 - x0;
+  for (let y = y0; y < y1; y++) {
+    item.erase.set(erase.subarray((y - y0) * rw, (y - y0 + 1) * rw), y * w + x0);
+    item.restore.set(restore.subarray((y - y0) * rw, (y - y0 + 1) * rw), y * w + x0);
+  }
+  compose(item, x0, y0, x1, y1);
+  render(item);
+  updateButtons();
 }
 
 function outName(name) {

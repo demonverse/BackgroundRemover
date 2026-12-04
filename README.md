@@ -15,6 +15,10 @@ A free background remover that runs entirely in your browser. There's no sign-up
   cleanup. By default it only removes background touching the image border, so white
   areas inside a drawing are kept.
 
+Then, in either mode, the **touch-up brush** lets you erase leftover bits or restore parts
+the cutout took by painting on the result. Ctrl+Z undoes. Touch-ups survive re-runs and
+slider changes.
+
 ## Privacy
 
 Everything runs locally in the browser tab. The model files are hosted in this repo
