@@ -160,6 +160,27 @@
   .croplbl { flex-basis: 100%; color: var(--lime); }
   .cropwarn { color: var(--pink); font-size: 12px; }
 
+  /* "Really free?" pop-up */
+  .catch { font: inherit; background: none; border: none; padding: 0; color: var(--turq); text-decoration: underline; cursor: pointer; }
+  .catch:hover, .catch:focus-visible { color: var(--lime); }
+  #whyFree {
+    margin: auto; width: min(560px, calc(100% - 24px)); max-height: 88vh; overflow-y: auto;
+    background: var(--panel); color: #e6e6e6; border: 1px solid var(--pink); padding: 20px 20px 18px;
+    font-size: 15px; line-height: 1.6;
+  }
+  #whyFree::backdrop { background: rgba(0, 0, 0, 0.75); }
+  #whyFree h2 { color: var(--pink); font-size: 18px; margin: 0; }
+  #whyFree .dlghead + p { margin-top: 10px; }
+  #whyFree h2::before { content: none; }
+  #whyFree h3 { color: var(--lime); font-size: 15px; font-weight: normal; margin: 16px 0 4px; }
+  #whyFree p, #whyFree li { margin-bottom: 8px; }
+  #whyFree ol { padding-left: 22px; }
+  #whyFree b { color: var(--turq); font-weight: normal; }
+  #whyFree .small { color: #aaa; font-size: 13px; }
+  /* title and ✕ stay at the top while reading */
+  #whyFree .dlghead { position: sticky; top: -20px; z-index: 1; display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; margin: -20px 0 0; padding: 20px 0 8px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  #whyFree .x { flex: none; font-size: 16px; padding: 2px 10px; }
+  #whyFree .sign { color: var(--pink); margin-top: 14px; }
   .privacy { margin-top: 34px; border-top: 1px solid var(--border); padding-top: 14px; color: var(--dim); font-size: 12px; }
   .privacy b { color: var(--fg); font-weight: normal; }
 </style>
@@ -167,7 +188,31 @@
 <body>
 <div class="wrap">
   <h1>background remover <span class="dim">// <a class="home" href="https://228zine.com/">228 zine</a></span></h1>
-  <p class="tag"><b>free</b> · no sign-up · no cookies · no tracking · your images never leave your device</p>
+  <p class="tag"><b>free</b> · no sign-up · no cookies · no tracking · your images never leave your device · <button type="button" class="catch" id="whyFreeOpen">Really free? What's the catch?</button></p>
+
+  <dialog id="whyFree" aria-labelledby="whyFreeTitle">
+    <div class="dlghead">
+      <h2 id="whyFreeTitle">Really free? What's the catch?</h2>
+      <button type="button" class="act x" data-close aria-label="Close">✕</button>
+    </div>
+    <p>No catch. You know the saying “if it's free, you're the product”? Not here.</p>
+
+    <h3>Why it can be free</h3>
+    <p>It costs me nothing to run. The page is hosted for free on GitHub, and all the work happens on your own phone or computer, so there are no servers to pay for. I'm not making money from it: it's a gift to fellow artists, because the big apps started charging for background removal.</p>
+
+    <h3>What happens to your pictures</h3>
+    <p>Nothing. They never leave your device. They're never uploaded, stored, or seen by anyone, me included. There are no accounts, cookies, ads or trackers, and the page is built so that it <em>can't</em> contact any other website, even if it wanted to.</p>
+    <p class="small">The one thing outside my control: like every website, GitHub's servers keep a basic note of visits, such as which page was loaded. I never see it, and it never includes your pictures.</p>
+
+    <h3>Don't take my word for it: check it yourself</h3>
+    <ol>
+      <li><b>The airplane mode test.</b> Open this page and choose “scan · paper remover”. Then switch on airplane mode (or turn off your Wi-Fi) and use it. It still works with no internet at all, so nothing can be sent anywhere. For “photo · AI cutout”, do one picture while you're still online first, because it downloads the AI the first time you use it. After that it works offline too, until you close the page.</li>
+      <li><b>Read the code.</b> Everything that makes this page is public <a href="https://github.com/demonverse/BackgroundRemover">on GitHub</a>, and its licence means it has to stay open.</li>
+      <li><b>For the techy.</b> Open your browser's developer tools, go to the Network tab, and watch while a picture is processed. Nothing goes to any other website. The only downloads are from this site itself: the page, and the AI the first time you use it.</li>
+    </ol>
+    <p class="sign">♥ Bunny · <a href="https://www.instagram.com/demon.bunny.x/">@demon.bunny.x</a></p>
+    <p><button type="button" class="act go" data-close>got it</button></p>
+  </dialog>
 
   <label id="drop" for="file">
     <strong>drop images here</strong> or click to choose<br>
@@ -273,6 +318,6 @@
     <p>Saved PNGs carry no camera or location data (EXIF). <a href="https://github.com/demonverse/BackgroundRemover">Source code</a> · AI cutout by <a href="https://github.com/imgly/background-removal-js">@imgly/background-removal</a> (AGPL-3.0) · from <a href="https://228zine.com/">228 Zine</a></p>
   </div>
 </div>
-<script type="module" src="app.js?v=27aa452096"></script>
+<script type="module" src="app.js?v=045456cd53"></script>
 </body>
 </html>

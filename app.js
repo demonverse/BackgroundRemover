@@ -370,6 +370,35 @@ window.addEventListener('paste', (e) => {
   addFiles(files);
 });
 
+// ---------- "Really free? What's the catch?" ----------
+//
+// A pop-up, so the explanation doesn't crowd the page. Closes with its
+// buttons, Esc, a tap outside it, or the phone's back button: back mustn't
+// leave the page, or the pictures people are working on would be lost.
+
+{
+  const dlg = $('whyFree');
+  const open = () => {
+    if (dlg.open) return;
+    if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+    dlg.scrollTop = 0;
+    history.pushState({ whyFree: true }, '');
+  };
+  const close = () => { if (dlg.close) dlg.close(); else { dlg.removeAttribute('open'); dlg.dispatchEvent(new Event('close')); } };
+  $('whyFreeOpen').addEventListener('click', open);
+  dlg.addEventListener('click', (e) => {
+    if (e.target.closest('[data-close]')) close();
+    else if (e.target === dlg) {
+      // A tap on the dark area outside lands on the dialog itself.
+      const r = dlg.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+    }
+  });
+  // However it was closed, drop the history step it added.
+  dlg.addEventListener('close', () => { if (history.state?.whyFree) history.back(); });
+  window.addEventListener('popstate', () => { if (dlg.open) close(); });
+}
+
 // ---------- controls ----------
 
 document.querySelectorAll('.mode').forEach((btn) => btn.addEventListener('click', () => {
