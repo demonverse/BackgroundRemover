@@ -66,6 +66,7 @@ function addItem(name, bitmap) {
           <button class="act go" data-crop="apply">apply crop</button>
           <button class="act" data-crop="full">whole picture</button>
           <button class="act" data-crop="cancel">cancel</button>
+          <span class="cropwarn" hidden>this clears your brush touch-ups on this picture</span>
         </div>
       </div>
       <div class="view out"><span>result</span><canvas></canvas><div class="ring"></div><button class="act fit" hidden title="Show the whole picture again">fit</button></div>
@@ -143,7 +144,18 @@ function attachCrop(item) {
   const canvas = item.orig;
   const box = view.querySelector('.cropbox');
   const bar = view.querySelector('.cropbar');
+  const applyBtn = bar.querySelector('[data-crop=apply]');
+  const warnLine = bar.querySelector('.cropwarn');
   let draft = null;   // crop being edited, in picture pixels
+  // Asking first is done on the page, not with a pop-up: some in-app
+  // browsers (social apps, embedded viewers) answer pop-ups with Cancel
+  // without showing them.
+  let warned = false;
+  const setWarned = (on) => {
+    warned = on;
+    warnLine.hidden = !on;
+    applyBtn.textContent = on ? 'yes, apply crop' : 'apply crop';
+  };
   let drag = null;
 
   const W = () => item.bitmap.width, H = () => item.bitmap.height;
@@ -182,6 +194,7 @@ function attachCrop(item) {
     canvas.width = W(); canvas.height = H();
     canvas.getContext('2d').drawImage(item.bitmap, 0, 0);
     draft = item.crop ? { ...item.crop } : full();
+    setWarned(false);
     box.hidden = false; bar.hidden = false;
     item.el.scrollIntoView({ block: 'start' });
     requestAnimationFrame(layout);
@@ -198,8 +211,9 @@ function attachCrop(item) {
       if (rect.x === 0 && rect.y === 0 && rect.w === W() && rect.h === H()) rect = null;
       const same = JSON.stringify(rect) === JSON.stringify(item.crop);
       if (same) apply = false;
-      else if (item.history.length && !confirm('Changing the crop clears your brush touch-ups on this picture. Carry on?')) return;
+      else if (item.history.length && !warned) { setWarned(true); return; }   // second press applies
     }
+    setWarned(false);
     item.cropping = false;
     item.el.classList.remove('cropping');
     box.hidden = true; bar.hidden = true;
@@ -219,12 +233,13 @@ function attachCrop(item) {
     const act = e.target.closest('button')?.dataset.crop;
     if (act === 'apply') finish(true);
     if (act === 'cancel') finish(false);
-    if (act === 'full') { draft = full(); layout(); }
+    if (act === 'full') { draft = full(); setWarned(false); layout(); }
   });
 
   view.addEventListener('pointerdown', (e) => {
     if (!item.cropping || e.target.closest('.cropbar')) return;
     e.preventDefault();
+    setWarned(false);   // the box is changing: ask again before applying
     view.setPointerCapture(e.pointerId);
     const p = toPicture(e);
     const handle = e.target.dataset?.h;
