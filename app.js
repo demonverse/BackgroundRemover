@@ -1120,8 +1120,11 @@ function undo(item) {
   updateButtons();
 }
 
+// e.g. "photo_nobg_DemonBunny-BGRemover.png": the picture's own name first
+// (so files still sort together), then a reminder of where it was made.
 function outName(name) {
-  return name.replace(/\.[^.]+$/, '') + (els.olOn.checked ? '-sticker.png' : '-nobg.png');
+  const kind = els.olOn.checked ? 'sticker' : 'nobg';
+  return `${name.replace(/\.[^.]+$/, '')}_${kind}_DemonBunny-BGRemover.png`;
 }
 
 async function saveItem(item) {
