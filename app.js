@@ -464,7 +464,7 @@ async function processItems(list, forceMode = mode) {
       : `Done. Adjust the sliders until the edge looks clean, then download.`);
   } catch (err) {
     console.error(err);
-    setStatus(`Something went wrong: ${escapeHtml(err.message || String(err))}`, true);
+    setStatus(friendlyError(err), true);
   } finally {
     items.forEach((i) => i.el.classList.remove('sel'));
     busy = false; updateButtons();
@@ -473,35 +473,155 @@ async function processItems(list, forceMode = mode) {
 
 // --- AI mode ---
 
-let libPromise;
+// (Only for browsers without the worker.) The library remembers its
+// model loading, including a failed attempt, so after a failure we load a
+// fresh copy of it (a new ?copy= makes the browser treat it as new).
+let libPromise, libCopy = 0;
 function loadLib() {
-  libPromise ??= import('./vendor/bgremoval.js').catch((e) => { libPromise = null; throw e; });
+  libPromise ??= import(`./vendor/bgremoval.js?copy=${libCopy}`).catch((e) => { libPromise = null; throw e; });
   return libPromise;
 }
+function freshLib() { libPromise = null; libCopy++; }
 
 async function aiCutout(item, counter) {
-  const { removeBackground } = await loadLib();
   // From the stored working image, not the on-screen canvas (which shows
   // the whole picture while the crop box is open).
   const blob = await new Promise((res) => toCanvas(item.origData).toBlob(res, 'image/png'));
-  const resultBlob = await removeBackground(blob, {
-    publicPath: new URL('./data/', location.href).href,
-    model: 'medium',
-    proxyToWorker: false,
-    output: { format: 'image/png' },
-    progress: (key, current, total) => {
-      if (key.startsWith('fetch:') && total > 1e6) {
-        setStatus(`Downloading the AI model (first time only) <progress max="${total}" value="${current}"></progress> ${Math.round(current / 1e6)} / ${Math.round(total / 1e6)} MB`);
-      } else if (key.startsWith('compute')) {
-        setStatus(`Working on it ${counter}… (big images take a few seconds)`);
+  const status = reassure(counter);
+  const onProgress = (key, current, total) => {
+    if (key.startsWith('fetch:') && total > 1e6) status.download(current, total);
+    else if (key.startsWith('compute')) status.working();
+  };
+  try {
+    let resultBlob;
+    try {
+      resultBlob = await runInWorker(blob, onProgress);
+    } catch (err) {
+      if (err.message !== NO_WORKER) throw err;
+      // Older browsers that can't run the background worker: do it on the
+      // page as before (the page pauses while it works).
+      const { removeBackground } = await loadLib();
+      status.working();
+      await nextFrame();
+      try {
+        resultBlob = await removeBackground(blob, {
+          publicPath: DATA_URL(), model: 'medium', proxyToWorker: false,
+          output: { format: 'image/png' }, progress: onProgress,
+        });
+      } catch (e) { freshLib(); throw e; }
+    }
+    const bmp = await createImageBitmap(resultBlob);
+    const c = new OffscreenCanvas(bmp.width, bmp.height);
+    const ctx = c.getContext('2d');
+    ctx.drawImage(bmp, 0, 0);
+    return ctx.getImageData(0, 0, bmp.width, bmp.height);
+  } finally {
+    status.stop();
+  }
+}
+
+const DATA_URL = () => new URL('./data/', location.href).href;
+
+// Say what went wrong and what to do, in plain words. The technical
+// message stays at the end, small, for anyone helping out.
+function friendlyError(err) {
+  const raw = String(err?.message || err);
+  let say;
+  if (/fetch|network|load|resource|NetworkError|Failed to fetch/i.test(raw)) {
+    say = "Couldn't download the AI model: the connection dropped or is very slow. Check you're online, then press “remove backgrounds” again. Anything already downloaded is kept.";
+  } else if (/memory|allocation|RangeError|out of bounds/i.test(raw)) {
+    say = "This picture is too big for this device's memory. Crop it to just the part you need (the “crop” button), or use a smaller photo, then try again.";
+  } else {
+    say = 'Something went wrong with that picture. Try again; if it keeps happening, try “scan · paper remover” or a different photo.';
+  }
+  return `${say}<br><span class="dim" style="font-size:11px">(${escapeHtml(raw.slice(0, 200))})</span>`;
+}
+
+// The AI runs in worker.js, a background thread, so the page doesn't
+// freeze. The ?v= keeps a cached old worker from being used after an
+// update (npm run stamp sets it).
+const WORKER_URL = 'worker.js?v=b6777937d0';
+const NO_WORKER = 'no-worker';
+let worker = null, workerBroken = false, jobId = 0;
+
+function runInWorker(blob, onProgress) {
+  return new Promise((resolve, reject) => {
+    if (!worker && !workerBroken) {
+      try { worker = new Worker(new URL(WORKER_URL, location.href), { type: 'module' }); }
+      catch { workerBroken = true; }
+    }
+    if (!worker) return reject(new Error(NO_WORKER));
+    const w = worker, id = ++jobId;
+    const cleanup = () => { w.removeEventListener('message', onMessage); w.removeEventListener('error', onError); };
+    const onMessage = ({ data }) => {
+      if (data.id !== id) return;
+      if (data.type === 'progress') onProgress(data.key, data.current, data.total);
+      else if (data.type === 'done') { cleanup(); resolve(data.blob); }
+      else if (data.type === 'error') {
+        // The library remembers a failed model load, so a retry would fail
+        // the same way. Start a fresh worker next time instead.
+        cleanup(); w.terminate(); if (worker === w) worker = null;
+        reject(new Error(data.message));
       }
-    },
+    };
+    // The worker itself couldn't load or crashed: fall back to the page.
+    const onError = (e) => {
+      e.preventDefault?.();
+      cleanup();
+      w.terminate();
+      worker = null; workerBroken = true;
+      reject(new Error(NO_WORKER));
+    };
+    w.addEventListener('message', onMessage);
+    w.addEventListener('error', onError);
+    w.postMessage({ id, blob, publicPath: DATA_URL() });
   });
-  const bmp = await createImageBitmap(resultBlob);
-  const c = new OffscreenCanvas(bmp.width, bmp.height);
-  const ctx = c.getContext('2d');
-  ctx.drawImage(bmp, 0, 0);
-  return ctx.getImageData(0, 0, bmp.width, bmp.height);
+}
+
+// The status line while the AI works: a running clock, and friendlier
+// messages the longer it takes. Times come from the clock, not from
+// counting ticks, so they're right even after you switch apps and back.
+function reassure(counter) {
+  const tag = counter ? ` ${counter}` : '';
+  let stage = 'ready';            // ready -> (download ->) working
+  let since = Date.now();         // when the current wait began
+  let dl = null, lastDl = 0;
+  const clock = () => {
+    const s = Math.floor((Date.now() - since) / 1000);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const show = () => {
+    if (stage === 'download') {
+      const quiet = Date.now() - lastDl > 20000;
+      setStatus(`Downloading the AI model (first time only)${tag} <progress max="${dl.total}" value="${dl.current}"></progress> ${Math.round(dl.current / 1e6)} / ${Math.round(dl.total / 1e6)} MB`
+        + (quiet ? '<br>The download has gone quiet. Is the connection slow or patchy? It carries on by itself when it can.' : ''));
+      return;
+    }
+    const secs = (Date.now() - since) / 1000;
+    let extra = '';
+    if (secs > 180) extra = 'Nearly there, hopefully. If it ever seems stuck, crop to just the sticker first: smaller pictures are much quicker.';
+    else if (secs > 90) extra = 'Still going. Older phones can take a couple of minutes. You can switch apps and come back; just keep this tab open.';
+    else if (secs > 40) extra = 'This is taking a little minute. Thank you for your patience ♥';
+    else if (secs > 15) extra = 'Still processing… big photos take a little while.';
+    const what = stage === 'ready' ? 'Getting the AI ready' : 'Working on it';
+    setStatus(`${what}${tag}… <span style="color:var(--fg)">${clock()}</span>${extra ? `<br>${extra}` : ''}`);
+  };
+  show();
+  const timer = setInterval(show, 1000);
+  return {
+    download(current, total) {
+      if (stage !== 'download') stage = 'download';
+      dl = { current, total }; lastDl = Date.now();
+      // Download finished: the clock restarts for the actual work.
+      if (current >= total) { stage = 'ready'; since = Date.now(); }
+      show();
+    },
+    working() {
+      if (stage !== 'working') stage = 'working';
+      show();
+    },
+    stop() { clearInterval(timer); },
+  };
 }
 
 // --- paper mode ---

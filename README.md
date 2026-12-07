@@ -42,6 +42,7 @@ any other server. Saved PNGs contain no EXIF/location data.
 ## Files
 
 - `index.html`, `app.js`: the page
+- `worker.js`: runs the AI cutout in a background thread, so the page stays responsive
 - `vendor/bgremoval.js`: the bundled library (built)
 - `data/`: model + ONNX runtime wasm, split into chunks (built)
 - `scripts/build.mjs`: rebuilds `vendor/` and `data/` from `node_modules`
@@ -54,8 +55,8 @@ npm install
 npm run build
 ```
 
-After changing `app.js`, run `npm run stamp` before committing. It updates the `?v=` on the
-script tag so browsers load the new version instead of a cached old one.
+After changing `app.js` or `worker.js`, run `npm run stamp` before committing. It updates the
+`?v=` version tags so browsers load the new code instead of a cached old copy.
 
 The library is pinned to 1.4.5 because that's the newest model-data package on npm.
 
