@@ -51,6 +51,7 @@ function addItem(name, bitmap) {
     <div class="head">
       <span class="name"></span>
       <span class="bar" style="margin:0">
+        <button class="act" data-act="crop" title="Choose which part of the picture to use">crop</button>
         <button class="act" data-act="run" title="Run the background removal again">re-run</button>
         <button class="act" data-act="undo" disabled title="Undo the last brush stroke (Ctrl+Z)">undo</button>
         <button class="act" data-act="big" title="Show the result large, for detailed touch-ups">enlarge</button>
@@ -59,29 +60,24 @@ function addItem(name, bitmap) {
       </span>
     </div>
     <div class="views">
-      <div class="view orig"><span>original</span><canvas></canvas></div>
+      <div class="view orig"><span>original</span><canvas></canvas>
+        <div class="cropbox" hidden><i data-h="nw"></i><i data-h="n"></i><i data-h="ne"></i><i data-h="e"></i><i data-h="se"></i><i data-h="s"></i><i data-h="sw"></i><i data-h="w"></i></div>
+        <div class="cropbar" hidden>
+          <button class="act go" data-crop="apply">apply crop</button>
+          <button class="act" data-crop="full">whole picture</button>
+          <button class="act" data-crop="cancel">cancel</button>
+        </div>
+      </div>
       <div class="view out"><span>result</span><canvas></canvas><div class="ring"></div><button class="act fit" hidden title="Show the whole picture again">fit</button></div>
     </div>`;
-  el.querySelector('.name').textContent = `${name} · ${bitmap.width}×${bitmap.height}`;
   const [orig, out] = el.querySelectorAll('canvas');
-  orig.width = bitmap.width; orig.height = bitmap.height;
-  const octx = orig.getContext('2d', { willReadFrequently: true });
-  octx.drawImage(bitmap, 0, 0);
-  out.width = bitmap.width; out.height = bitmap.height;
-  Object.assign(item, {
-    el, orig, out,
-    origData: octx.getImageData(0, 0, bitmap.width, bitmap.height),
-    raw: null,                                     // cutout from the last run
-    base: null,                                    // the same, with tiny specks removed
-    erase: new Uint8Array(bitmap.width * bitmap.height),   // brush: 0-255 how much rubbed out
-    restore: new Uint8Array(bitmap.width * bitmap.height), // brush: 0-255 how much painted back
-    history: [],                                   // undo steps (changed regions only)
-    view: null,                                    // how the result canvas maps to the image (see render)
-  });
+  Object.assign(item, { el, orig, out });
+  setWorkImage(item, null);
 
   el.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     const act = btn?.dataset.act;
+    if (act === 'crop') item.startCrop();
     if (act === 'run') processItems([item]);
     if (act === 'undo') undo(item);
     if (act === 'big') {
@@ -93,12 +89,194 @@ function addItem(name, bitmap) {
     if (act === 'save') saveItem(item);
     if (act === 'remove') removeItem(item);
   });
-  orig.addEventListener('click', (e) => pickColour(item, e));
+  orig.addEventListener('click', (e) => { if (!item.cropping) pickColour(item, e); });
   attachBrush(item);
+  attachCrop(item);
 
   applyPreviewBg(el);
   els.list.append(el);
   items.push(item);
+}
+
+// The working image is the part of the picture everything else uses:
+// the whole picture, or the crop rectangle (in picture pixels). Changing
+// it starts that image afresh: the old cutout and touch-ups no longer fit.
+function setWorkImage(item, rect) {
+  const { bitmap } = item;
+  const r = rect || { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
+  item.crop = rect;
+  drawWork(item);
+  item.origData = item.orig.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, r.w, r.h);
+  Object.assign(item, {
+    raw: null,                          // cutout from the last run
+    base: null,                         // the same, with tiny specks removed
+    result: null,                       // base + brush touch-ups: what you see and download
+    erase: new Uint8Array(r.w * r.h),   // brush: 0-255 how much rubbed out
+    restore: new Uint8Array(r.w * r.h), // brush: 0-255 how much painted back
+    history: [],                        // undo steps (changed regions only)
+    lastEnd: null,
+    view: null,                         // how the result canvas maps to the image (see render)
+  });
+  item.out.width = r.w; item.out.height = r.h;   // (also clears it)
+  item.resetZoom?.();
+  item.el.querySelector('.name').textContent = rect
+    ? `${item.name} · ${r.w}×${r.h} (cropped from ${bitmap.width}×${bitmap.height})`
+    : `${item.name} · ${r.w}×${r.h}`;
+}
+
+// Show the working image in the "original" view.
+function drawWork(item) {
+  const { bitmap } = item;
+  const r = item.crop || { x: 0, y: 0, w: bitmap.width, h: bitmap.height };
+  item.orig.width = r.w; item.orig.height = r.h;
+  item.orig.getContext('2d', { willReadFrequently: true }).drawImage(bitmap, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+}
+
+// ---------- crop ----------
+//
+// Crop mode shows the whole picture large with a box on it. Drag the
+// handles to resize, inside the box to move it, or outside to draw a new
+// one. Works with a mouse or a finger.
+
+function attachCrop(item) {
+  const view = item.el.querySelector('.view.orig');
+  const canvas = item.orig;
+  const box = view.querySelector('.cropbox');
+  const bar = view.querySelector('.cropbar');
+  let draft = null;   // crop being edited, in picture pixels
+  let drag = null;
+
+  const W = () => item.bitmap.width, H = () => item.bitmap.height;
+  const full = () => ({ x: 0, y: 0, w: W(), h: H() });
+
+  // Where the picture sits inside the canvas box (object-fit: contain).
+  const fit = () => {
+    const r = canvas.getBoundingClientRect();
+    const s = Math.min(r.width / W(), r.height / H());
+    return { r, s, ox: (r.width - W() * s) / 2, oy: (r.height - H() * s) / 2 };
+  };
+  const toPicture = (e) => {
+    const { r, s, ox, oy } = fit();
+    return {
+      x: Math.min(W(), Math.max(0, (e.clientX - r.left - ox) / s)),
+      y: Math.min(H(), Math.max(0, (e.clientY - r.top - oy) / s)),
+    };
+  };
+  const layout = () => {
+    const { r, s, ox, oy } = fit();
+    const v = view.getBoundingClientRect();
+    Object.assign(box.style, {
+      left: `${r.left - v.left + ox + draft.x * s}px`,
+      top: `${r.top - v.top + oy + draft.y * s}px`,
+      width: `${draft.w * s}px`,
+      height: `${draft.h * s}px`,
+    });
+  };
+  window.addEventListener('resize', () => { if (item.cropping) layout(); });
+
+  item.startCrop = () => {
+    if (busy || item.cropping) return;
+    item.cropping = true;
+    item.el.classList.add('cropping');
+    // Show the whole picture while choosing.
+    canvas.width = W(); canvas.height = H();
+    canvas.getContext('2d').drawImage(item.bitmap, 0, 0);
+    draft = item.crop ? { ...item.crop } : full();
+    box.hidden = false; bar.hidden = false;
+    item.el.scrollIntoView({ block: 'start' });
+    requestAnimationFrame(layout);
+    updateButtons();
+  };
+
+  const finish = (apply) => {
+    let rect = null;
+    if (apply) {
+      rect = {
+        x: Math.round(draft.x), y: Math.round(draft.y),
+        w: Math.max(1, Math.round(draft.w)), h: Math.max(1, Math.round(draft.h)),
+      };
+      if (rect.x === 0 && rect.y === 0 && rect.w === W() && rect.h === H()) rect = null;
+      const same = JSON.stringify(rect) === JSON.stringify(item.crop);
+      if (same) apply = false;
+      else if (item.history.length && !confirm('Changing the crop clears your brush touch-ups on this picture. Carry on?')) return;
+    }
+    item.cropping = false;
+    item.el.classList.remove('cropping');
+    box.hidden = true; bar.hidden = true;
+    if (apply) {
+      const mode = item.resultMode;
+      setWorkImage(item, rect);
+      updateButtons();
+      // Had a result before: make a new one for the cropped picture.
+      if (mode) processItems([item], mode);
+    } else {
+      drawWork(item);
+      updateButtons();
+    }
+  };
+
+  bar.addEventListener('click', (e) => {
+    const act = e.target.closest('button')?.dataset.crop;
+    if (act === 'apply') finish(true);
+    if (act === 'cancel') finish(false);
+    if (act === 'full') { draft = full(); layout(); }
+  });
+
+  view.addEventListener('pointerdown', (e) => {
+    if (!item.cropping || e.target.closest('.cropbar')) return;
+    e.preventDefault();
+    view.setPointerCapture(e.pointerId);
+    const p = toPicture(e);
+    const handle = e.target.dataset?.h;
+    // While the box is still the whole picture there's nowhere to move it,
+    // so a drag anywhere draws a new box.
+    const whole = draft.w >= W() - 1 && draft.h >= H() - 1;
+    if (handle) {
+      drag = { kind: 'resize', handle, start: { ...draft } };
+    } else if (!whole && p.x > draft.x && p.x < draft.x + draft.w && p.y > draft.y && p.y < draft.y + draft.h) {
+      drag = { kind: 'move', px: p.x, py: p.y, start: { ...draft } };
+    } else {
+      drag = { kind: 'new', ax: p.x, ay: p.y, start: { ...draft } };
+    }
+  });
+
+  view.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const p = toPicture(e);
+    const min = 24 / fit().s;   // smallest box: about a fingertip on screen
+    const st = drag.start;
+    if (drag.kind === 'move') {
+      draft.x = Math.min(W() - st.w, Math.max(0, st.x + p.x - drag.px));
+      draft.y = Math.min(H() - st.h, Math.max(0, st.y + p.y - drag.py));
+    } else if (drag.kind === 'new') {
+      draft = {
+        x: Math.min(drag.ax, p.x), y: Math.min(drag.ay, p.y),
+        w: Math.abs(p.x - drag.ax), h: Math.abs(p.y - drag.ay),
+      };
+    } else {
+      const h = drag.handle;
+      let x0 = st.x, y0 = st.y, x1 = st.x + st.w, y1 = st.y + st.h;
+      if (h.includes('w')) x0 = Math.min(p.x, x1 - min);
+      if (h.includes('e')) x1 = Math.max(p.x, x0 + min);
+      if (h.includes('n')) y0 = Math.min(p.y, y1 - min);
+      if (h.includes('s')) y1 = Math.max(p.y, y0 + min);
+      draft = { x: Math.max(0, x0), y: Math.max(0, y0), w: 0, h: 0 };
+      draft.w = Math.min(W(), x1) - draft.x;
+      draft.h = Math.min(H(), y1) - draft.y;
+    }
+    layout();
+  });
+
+  const endDrag = () => {
+    if (!drag) return;
+    // A tap outside the box (no real drag) keeps the box you had.
+    const min = 24 / fit().s;
+    if (draft.w < min || draft.h < min) draft = drag.start;
+    drag = null;
+    layout();
+  };
+  view.addEventListener('pointerup', endDrag);
+  view.addEventListener('pointercancel', endDrag);
 }
 
 function removeItem(item) {
@@ -229,7 +407,8 @@ function updateButtons() {
   els.saveAll.disabled = busy || !items.some((i) => i.result);
   for (const i of items) {
     i.el.querySelector('[data-act=save]').disabled = busy || !i.result;
-    i.el.querySelector('[data-act=run]').disabled = busy;
+    i.el.querySelector('[data-act=run]').disabled = busy || i.cropping;
+    i.el.querySelector('[data-act=crop]').disabled = busy || i.cropping;
     i.el.querySelector('[data-act=undo]').disabled = !i.history.length;
   }
   $('brushBar').hidden = !items.some((i) => i.result);
@@ -248,7 +427,7 @@ async function processItems(list, forceMode = mode) {
   try {
     for (let n = 0; n < list.length; n++) {
       const item = list[n];
-      if (!items.includes(item)) continue;
+      if (!items.includes(item) || item.cropping) continue;
       item.el.classList.add('sel');
       if (forceMode === 'ai') {
         setStatus(`AI cutout ${n + 1} of ${list.length}…`);
@@ -287,7 +466,9 @@ function loadLib() {
 
 async function aiCutout(item, counter) {
   const { removeBackground } = await loadLib();
-  const blob = await new Promise((res) => item.orig.toBlob(res, 'image/png'));
+  // From the stored working image, not the on-screen canvas (which shows
+  // the whole picture while the crop box is open).
+  const blob = await new Promise((res) => toCanvas(item.origData).toBlob(res, 'image/png'));
   const resultBlob = await removeBackground(blob, {
     publicPath: new URL('./data/', location.href).href,
     model: 'medium',
@@ -311,7 +492,7 @@ async function aiCutout(item, counter) {
 // --- paper mode ---
 
 function paperCutout(item) {
-  const { width: w, height: h } = item.orig;
+  const { width: w, height: h } = item.origData;
   const d = item.origData.data;
   const bg = item.pick || borderColour(d, w, h);
   const tol = +els.tol.value;
@@ -703,7 +884,8 @@ function attachBrush(item) {
     fitBtn.hidden = zoom.s === 1;
   }
   item.applyZoom = applyZoom;
-  fitBtn.addEventListener('click', () => { zoom.s = 1; zoom.tx = 0; zoom.ty = 0; applyZoom(); });
+  item.resetZoom = () => { zoom.s = 1; zoom.tx = 0; zoom.ty = 0; applyZoom(); };
+  fitBtn.addEventListener('click', item.resetZoom);
 
   // Zoom to scale s, keeping the screen point (cx, cy) over the same spot
   // of the picture (local = that spot in unzoomed canvas pixels).

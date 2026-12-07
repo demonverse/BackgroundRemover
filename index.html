@@ -131,6 +131,30 @@
   .item.big .view canvas { max-height: 85vh; }
   .item.big .view.orig { display: none; }
 
+  /* crop */
+  .view.orig { overflow: hidden; }
+  .item.cropping .views { grid-template-columns: 1fr; }
+  .item.cropping .view.out { display: none; }
+  .item.cropping .view.orig { display: block; padding: 14px; }   /* room for the handles at the picture's edges */
+  .item.cropping .view.orig canvas { max-height: 70vh; cursor: crosshair; touch-action: none; }
+  .cropbox {
+    position: absolute; z-index: 2; cursor: move; touch-action: none;
+    border: 1px dashed var(--lime); box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.6);
+  }
+  .cropbox i {
+    position: absolute; width: 18px; height: 18px; margin: -9px 0 0 -9px;
+    background: var(--lime); border: 2px solid #000; touch-action: none;
+  }
+  .cropbox i[data-h=nw] { left: 0; top: 0; cursor: nwse-resize; }
+  .cropbox i[data-h=n]  { left: 50%; top: 0; cursor: ns-resize; }
+  .cropbox i[data-h=ne] { left: 100%; top: 0; cursor: nesw-resize; }
+  .cropbox i[data-h=e]  { left: 100%; top: 50%; cursor: ew-resize; }
+  .cropbox i[data-h=se] { left: 100%; top: 100%; cursor: nwse-resize; }
+  .cropbox i[data-h=s]  { left: 50%; top: 100%; cursor: ns-resize; }
+  .cropbox i[data-h=sw] { left: 0; top: 100%; cursor: nesw-resize; }
+  .cropbox i[data-h=w]  { left: 0; top: 50%; cursor: ew-resize; }
+  .cropbar { position: relative; z-index: 3; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
   .privacy { margin-top: 34px; border-top: 1px solid var(--border); padding-top: 14px; color: var(--dim); font-size: 12px; }
   .privacy b { color: var(--fg); font-weight: normal; }
 </style>
@@ -243,6 +267,6 @@
     <p>Saved PNGs carry no camera or location data (EXIF). <a href="https://github.com/demonverse/BackgroundRemover">Source code</a> · AI cutout by <a href="https://github.com/imgly/background-removal-js">@imgly/background-removal</a> (AGPL-3.0) · from <a href="https://228zine.com/">228 Zine</a></p>
   </div>
 </div>
-<script type="module" src="app.js?v=0964630808"></script>
+<script type="module" src="app.js?v=5211331236"></script>
 </body>
 </html>

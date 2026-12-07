@@ -29,6 +29,10 @@ the result is one sticker with a single cut line around the outside.
 smaller than a set % of the biggest blob. The raw cutout is kept, so it can be changed or turned
 off, and the restore brush can still paint anything back.
 
+**Crop** (button on each picture) lets you drag a box on the original to choose which part to
+use, before removal. Handy for one sticker on a crowded wall; the AI also does better with less
+to look at. Works with a mouse or a finger. Changing the crop starts that picture afresh.
+
 ## Privacy
 
 Everything runs locally in the browser tab. The model files are hosted in this repo
