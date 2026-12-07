@@ -40,7 +40,7 @@ async function addFiles(files) {
     }
   }
   updateButtons();
-  if (!busy) setStatus(`${items.length} image${items.length === 1 ? '' : 's'} ready. Press “remove backgrounds”.`);
+  if (!busy) setStatus(`${items.length} image${items.length === 1 ? '' : 's'} ready below ↓ Press “remove backgrounds”.`);
 }
 
 function addItem(name, bitmap) {
@@ -51,7 +51,8 @@ function addItem(name, bitmap) {
     <div class="head">
       <span class="name"></span>
       <span class="bar" style="margin:0">
-        <button class="act" data-act="crop" title="Choose which part of the picture to use">crop</button>
+        <button class="act" data-act="crop" title="Choose which part of the photo to use (the background removal runs again)">crop photo</button>
+        <button class="act" data-act="cropResult" disabled title="Trim the finished cutout. Your touch-ups are kept.">crop result</button>
         <button class="act" data-act="run" title="Run the background removal again">re-run</button>
         <button class="act" data-act="undo" disabled title="Undo the last brush stroke (Ctrl+Z)">undo</button>
         <button class="act" data-act="big" title="Show the result large, for detailed touch-ups">enlarge</button>
@@ -59,17 +60,16 @@ function addItem(name, bitmap) {
         <button class="act" data-act="remove">✕</button>
       </span>
     </div>
+    <div class="cropbar" hidden>
+      <span class="croplbl"></span>
+      <button class="act go" data-crop="apply">apply crop</button>
+      <button class="act" data-crop="full">whole picture</button>
+      <button class="act" data-crop="cancel">cancel</button>
+      <span class="cropwarn" hidden></span>
+    </div>
     <div class="views">
-      <div class="view orig"><span>original</span><canvas></canvas>
-        <div class="cropbox" hidden><i data-h="nw"></i><i data-h="n"></i><i data-h="ne"></i><i data-h="e"></i><i data-h="se"></i><i data-h="s"></i><i data-h="sw"></i><i data-h="w"></i></div>
-        <div class="cropbar" hidden>
-          <button class="act go" data-crop="apply">apply crop</button>
-          <button class="act" data-crop="full">whole picture</button>
-          <button class="act" data-crop="cancel">cancel</button>
-          <span class="cropwarn" hidden>this clears your brush touch-ups on this picture</span>
-        </div>
-      </div>
-      <div class="view out"><span>result</span><canvas></canvas><div class="ring"></div><button class="act fit" hidden title="Show the whole picture again">fit</button></div>
+      <div class="view orig"><span>original</span><canvas></canvas>${CROPBOX}</div>
+      <div class="view out"><span>result</span><canvas></canvas><div class="ring"></div><button class="act fit" hidden title="Show the whole picture again">fit</button>${CROPBOX}</div>
     </div>`;
   const [orig, out] = el.querySelectorAll('canvas');
   Object.assign(item, { el, orig, out });
@@ -78,7 +78,8 @@ function addItem(name, bitmap) {
   el.addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     const act = btn?.dataset.act;
-    if (act === 'crop') item.startCrop();
+    if (act === 'crop') item.startCrop('photo');
+    if (act === 'cropResult') item.startCrop('result');
     if (act === 'run') processItems([item]);
     if (act === 'undo') undo(item);
     if (act === 'big') {
@@ -117,6 +118,7 @@ function setWorkImage(item, rect) {
     history: [],                        // undo steps (changed regions only)
     lastEnd: null,
     view: null,                         // how the result canvas maps to the image (see render)
+    outCrop: null,                      // "crop result" rectangle, in working-image pixels
   });
   item.out.width = r.w; item.out.height = r.h;   // (also clears it)
   item.resetZoom?.();
@@ -135,35 +137,52 @@ function drawWork(item) {
 
 // ---------- crop ----------
 //
-// Crop mode shows the whole picture large with a box on it. Drag the
-// handles to resize, inside the box to move it, or outside to draw a new
-// one. Works with a mouse or a finger.
+// Two kinds, chosen with the picture's buttons:
+//   photo  - which part of the photo to use. Shown on the original; the
+//            background removal runs again on the new part.
+//   result - trims the finished cutout. Shown on the result; nothing is
+//            re-run and brush touch-ups are kept.
+// Crop mode shows the picture large with a box on it. Drag the handles to
+// resize, inside the box to move it, or outside to draw a new one. Works
+// with a mouse or a finger. The apply / cancel buttons sit just under the
+// picture's own buttons, where they can't be missed.
+
+const CROPBOX = '<div class="cropbox" hidden><i data-h="nw"></i><i data-h="n"></i><i data-h="ne"></i><i data-h="e"></i><i data-h="se"></i><i data-h="s"></i><i data-h="sw"></i><i data-h="w"></i></div>';
 
 function attachCrop(item) {
-  const view = item.el.querySelector('.view.orig');
-  const canvas = item.orig;
-  const box = view.querySelector('.cropbox');
-  const bar = view.querySelector('.cropbar');
+  const bar = item.el.querySelector('.cropbar');
+  const label = bar.querySelector('.croplbl');
   const applyBtn = bar.querySelector('[data-crop=apply]');
   const warnLine = bar.querySelector('.cropwarn');
+  const parts = {
+    photo: { view: item.el.querySelector('.view.orig'), canvas: item.orig },
+    result: { view: item.el.querySelector('.view.out'), canvas: item.out },
+  };
+  for (const p of Object.values(parts)) p.box = p.view.querySelector('.cropbox');
+
+  let kind = null;    // which crop is open: 'photo' | 'result'
   let draft = null;   // crop being edited, in picture pixels
+  let drag = null;
   // Asking first is done on the page, not with a pop-up: some in-app
   // browsers (social apps, embedded viewers) answer pop-ups with Cancel
   // without showing them.
   let warned = false;
-  const setWarned = (on) => {
+  const setWarned = (on, text = '') => {
     warned = on;
     warnLine.hidden = !on;
+    warnLine.textContent = text;
     applyBtn.textContent = on ? 'yes, apply crop' : 'apply crop';
   };
-  let drag = null;
 
-  const W = () => item.bitmap.width, H = () => item.bitmap.height;
+  // Size of the picture being cropped: the whole photo, or the cutout.
+  const W = () => (kind === 'photo' ? item.bitmap.width : item.result.width);
+  const H = () => (kind === 'photo' ? item.bitmap.height : item.result.height);
   const full = () => ({ x: 0, y: 0, w: W(), h: H() });
+  const current = () => (kind === 'photo' ? item.crop : item.outCrop);
 
   // Where the picture sits inside the canvas box (object-fit: contain).
   const fit = () => {
-    const r = canvas.getBoundingClientRect();
+    const r = parts[kind].canvas.getBoundingClientRect();
     const s = Math.min(r.width / W(), r.height / H());
     return { r, s, ox: (r.width - W() * s) / 2, oy: (r.height - H() * s) / 2 };
   };
@@ -175,33 +194,55 @@ function attachCrop(item) {
     };
   };
   const layout = () => {
+    if (!kind) return;
     const { r, s, ox, oy } = fit();
-    const v = view.getBoundingClientRect();
-    Object.assign(box.style, {
+    const v = parts[kind].view.getBoundingClientRect();
+    Object.assign(parts[kind].box.style, {
       left: `${r.left - v.left + ox + draft.x * s}px`,
       top: `${r.top - v.top + oy + draft.y * s}px`,
       width: `${draft.w * s}px`,
       height: `${draft.h * s}px`,
     });
   };
-  window.addEventListener('resize', () => { if (item.cropping) layout(); });
+  window.addEventListener('resize', layout);
 
-  item.startCrop = () => {
+  item.startCrop = (which) => {
     if (busy || item.cropping) return;
-    item.cropping = true;
-    item.el.classList.add('cropping');
-    // Show the whole picture while choosing.
-    canvas.width = W(); canvas.height = H();
-    canvas.getContext('2d').drawImage(item.bitmap, 0, 0);
-    draft = item.crop ? { ...item.crop } : full();
+    if (which === 'result' && !item.result) return;
+    kind = which;
+    item.cropping = which;
+    item.el.classList.add('cropping', `cropping-${which}`);
+    if (which === 'photo') {
+      // Show the whole photo while choosing.
+      item.orig.width = W(); item.orig.height = H();
+      item.orig.getContext('2d').drawImage(item.bitmap, 0, 0);
+      label.textContent = 'crop photo: drag a box round the part you want.';
+    } else {
+      // Show the whole cutout, without trimming or outline, while choosing.
+      item.resetZoom();
+      render(item, { raw: true });
+      label.textContent = 'crop result: drag a box round the part you want. Your touch-ups are kept.';
+    }
+    draft = current() ? { ...current() } : full();
     setWarned(false);
-    box.hidden = false; bar.hidden = false;
+    parts[which].box.hidden = false; bar.hidden = false;
+    updateButtons();   // (first: it hides the brush bar, which moves the page)
     item.el.scrollIntoView({ block: 'start' });
     requestAnimationFrame(layout);
-    updateButtons();
+  };
+
+  const close = () => {
+    setWarned(false);
+    parts[kind].box.hidden = true; bar.hidden = true;
+    item.el.classList.remove('cropping', `cropping-${kind}`);
+    item.cropping = false;
+    kind = null;
+    drag = null;
   };
 
   const finish = (apply) => {
+    if (!kind) return;
+    const was = kind;
     let rect = null;
     if (apply) {
       rect = {
@@ -209,22 +250,30 @@ function attachCrop(item) {
         w: Math.max(1, Math.round(draft.w)), h: Math.max(1, Math.round(draft.h)),
       };
       if (rect.x === 0 && rect.y === 0 && rect.w === W() && rect.h === H()) rect = null;
-      const same = JSON.stringify(rect) === JSON.stringify(item.crop);
-      if (same) apply = false;
-      else if (item.history.length && !warned) { setWarned(true); return; }   // second press applies
+      if (JSON.stringify(rect) === JSON.stringify(current())) apply = false;
+      else if (was === 'photo' && (item.history.length || item.outCrop) && !warned) {
+        // Second press applies.
+        setWarned(true, item.history.length
+          ? 'this clears your brush touch-ups on this picture'
+          : 'this clears your result crop on this picture');
+        return;
+      }
     }
-    setWarned(false);
-    item.cropping = false;
-    item.el.classList.remove('cropping');
-    box.hidden = true; bar.hidden = true;
-    if (apply) {
-      const mode = item.resultMode;
-      setWorkImage(item, rect);
-      updateButtons();
-      // Had a result before: make a new one for the cropped picture.
-      if (mode) processItems([item], mode);
+    close();
+    if (was === 'photo') {
+      if (apply) {
+        const runMode = item.resultMode;
+        setWorkImage(item, rect);
+        updateButtons();
+        // Had a result before: make a new one for the cropped picture.
+        if (runMode) processItems([item], runMode);
+      } else {
+        drawWork(item);
+        updateButtons();
+      }
     } else {
-      drawWork(item);
+      if (apply) item.outCrop = rect;
+      render(item);
       updateButtons();
     }
   };
@@ -236,62 +285,64 @@ function attachCrop(item) {
     if (act === 'full') { draft = full(); setWarned(false); layout(); }
   });
 
-  view.addEventListener('pointerdown', (e) => {
-    if (!item.cropping || e.target.closest('.cropbar')) return;
-    e.preventDefault();
-    setWarned(false);   // the box is changing: ask again before applying
-    view.setPointerCapture(e.pointerId);
-    const p = toPicture(e);
-    const handle = e.target.dataset?.h;
-    // While the box is still the whole picture there's nowhere to move it,
-    // so a drag anywhere draws a new box.
-    const whole = draft.w >= W() - 1 && draft.h >= H() - 1;
-    if (handle) {
-      drag = { kind: 'resize', handle, start: { ...draft } };
-    } else if (!whole && p.x > draft.x && p.x < draft.x + draft.w && p.y > draft.y && p.y < draft.y + draft.h) {
-      drag = { kind: 'move', px: p.x, py: p.y, start: { ...draft } };
-    } else {
-      drag = { kind: 'new', ax: p.x, ay: p.y, start: { ...draft } };
-    }
-  });
+  for (const [which, { view }] of Object.entries(parts)) {
+    view.addEventListener('pointerdown', (e) => {
+      if (kind !== which) return;
+      e.preventDefault();
+      setWarned(false);   // the box is changing: ask again before applying
+      view.setPointerCapture(e.pointerId);
+      const p = toPicture(e);
+      const handle = e.target.dataset?.h;
+      // While the box is still the whole picture there's nowhere to move it,
+      // so a drag anywhere draws a new box.
+      const whole = draft.w >= W() - 1 && draft.h >= H() - 1;
+      if (handle) {
+        drag = { kind: 'resize', handle, start: { ...draft } };
+      } else if (!whole && p.x > draft.x && p.x < draft.x + draft.w && p.y > draft.y && p.y < draft.y + draft.h) {
+        drag = { kind: 'move', px: p.x, py: p.y, start: { ...draft } };
+      } else {
+        drag = { kind: 'new', ax: p.x, ay: p.y, start: { ...draft } };
+      }
+    });
 
-  view.addEventListener('pointermove', (e) => {
-    if (!drag) return;
-    const p = toPicture(e);
-    const min = 24 / fit().s;   // smallest box: about a fingertip on screen
-    const st = drag.start;
-    if (drag.kind === 'move') {
-      draft.x = Math.min(W() - st.w, Math.max(0, st.x + p.x - drag.px));
-      draft.y = Math.min(H() - st.h, Math.max(0, st.y + p.y - drag.py));
-    } else if (drag.kind === 'new') {
-      draft = {
-        x: Math.min(drag.ax, p.x), y: Math.min(drag.ay, p.y),
-        w: Math.abs(p.x - drag.ax), h: Math.abs(p.y - drag.ay),
-      };
-    } else {
-      const h = drag.handle;
-      let x0 = st.x, y0 = st.y, x1 = st.x + st.w, y1 = st.y + st.h;
-      if (h.includes('w')) x0 = Math.min(p.x, x1 - min);
-      if (h.includes('e')) x1 = Math.max(p.x, x0 + min);
-      if (h.includes('n')) y0 = Math.min(p.y, y1 - min);
-      if (h.includes('s')) y1 = Math.max(p.y, y0 + min);
-      draft = { x: Math.max(0, x0), y: Math.max(0, y0), w: 0, h: 0 };
-      draft.w = Math.min(W(), x1) - draft.x;
-      draft.h = Math.min(H(), y1) - draft.y;
-    }
-    layout();
-  });
+    view.addEventListener('pointermove', (e) => {
+      if (!drag || kind !== which) return;
+      const p = toPicture(e);
+      const min = 24 / fit().s;   // smallest box: about a fingertip on screen
+      const st = drag.start;
+      if (drag.kind === 'move') {
+        draft.x = Math.min(W() - st.w, Math.max(0, st.x + p.x - drag.px));
+        draft.y = Math.min(H() - st.h, Math.max(0, st.y + p.y - drag.py));
+      } else if (drag.kind === 'new') {
+        draft = {
+          x: Math.min(drag.ax, p.x), y: Math.min(drag.ay, p.y),
+          w: Math.abs(p.x - drag.ax), h: Math.abs(p.y - drag.ay),
+        };
+      } else {
+        const h = drag.handle;
+        let x0 = st.x, y0 = st.y, x1 = st.x + st.w, y1 = st.y + st.h;
+        if (h.includes('w')) x0 = Math.min(p.x, x1 - min);
+        if (h.includes('e')) x1 = Math.max(p.x, x0 + min);
+        if (h.includes('n')) y0 = Math.min(p.y, y1 - min);
+        if (h.includes('s')) y1 = Math.max(p.y, y0 + min);
+        draft = { x: Math.max(0, x0), y: Math.max(0, y0), w: 0, h: 0 };
+        draft.w = Math.min(W(), x1) - draft.x;
+        draft.h = Math.min(H(), y1) - draft.y;
+      }
+      layout();
+    });
 
-  const endDrag = () => {
-    if (!drag) return;
-    // A tap outside the box (no real drag) keeps the box you had.
-    const min = 24 / fit().s;
-    if (draft.w < min || draft.h < min) draft = drag.start;
-    drag = null;
-    layout();
-  };
-  view.addEventListener('pointerup', endDrag);
-  view.addEventListener('pointercancel', endDrag);
+    const endDrag = () => {
+      if (!drag || kind !== which) return;
+      // A tap outside the box (no real drag) keeps the box you had.
+      const min = 24 / fit().s;
+      if (draft.w < min || draft.h < min) draft = drag.start;
+      drag = null;
+      layout();
+    };
+    view.addEventListener('pointerup', endDrag);
+    view.addEventListener('pointercancel', endDrag);
+  }
 }
 
 function removeItem(item) {
@@ -419,14 +470,18 @@ function applyPreviewBg(el) {
 function updateButtons() {
   els.runAll.disabled = busy || !items.length;
   els.clear.disabled = busy || !items.length;
-  els.saveAll.disabled = busy || !items.some((i) => i.result);
+  els.saveAll.disabled = busy || !items.some((i) => i.result) || items.some((i) => i.cropping);
   for (const i of items) {
     i.el.querySelector('[data-act=save]').disabled = busy || !i.result;
-    i.el.querySelector('[data-act=run]').disabled = busy || i.cropping;
-    i.el.querySelector('[data-act=crop]').disabled = busy || i.cropping;
-    i.el.querySelector('[data-act=undo]').disabled = !i.history.length;
+    i.el.querySelector('[data-act=save]').disabled ||= !!i.cropping;
+    i.el.querySelector('[data-act=run]').disabled = busy || !!i.cropping;
+    i.el.querySelector('[data-act=crop]').disabled = busy || !!i.cropping;
+    i.el.querySelector('[data-act=cropResult]').disabled = busy || !!i.cropping || !i.result;
+    i.el.querySelector('[data-act=big]').disabled = !!i.cropping;
+    i.el.querySelector('[data-act=undo]').disabled = !i.history.length || !!i.cropping;
   }
-  $('brushBar').hidden = !items.some((i) => i.result);
+  // (hidden while cropping: no brushing then, and on a phone it would cover the crop buttons)
+  $('brushBar').hidden = !items.some((i) => i.result) || items.some((i) => i.cropping);
 }
 
 function setStatus(html, isError = false) {
@@ -721,30 +776,36 @@ function showPick(bg) {
 
 // ---------- showing + saving ----------
 
-function cropBox(img) {
-  const { width: w, height: h, data } = img;
-  let x0 = w, y0 = h, x1 = -1, y1 = -1;
-  for (let y = 0; y < h; y++) {
-    for (let x = 0; x < w; x++) {
+function cropBox(img, region) {
+  const { width: w, data } = img;
+  const R = region || { x: 0, y: 0, w, h: img.height };
+  let x0 = Infinity, y0 = Infinity, x1 = -1, y1 = -1;
+  for (let y = R.y; y < R.y + R.h; y++) {
+    for (let x = R.x; x < R.x + R.w; x++) {
       if (data[(y * w + x) * 4 + 3] > 8) {
         if (x < x0) x0 = x; if (x > x1) x1 = x;
         if (y < y0) y0 = y; if (y > y1) y1 = y;
       }
     }
   }
-  if (x1 < 0) return { x: 0, y: 0, w, h };
+  if (x1 < 0) return { ...R };
   const pad = 2;
-  x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad);
-  x1 = Math.min(w - 1, x1 + pad); y1 = Math.min(h - 1, y1 + pad);
+  x0 = Math.max(R.x, x0 - pad); y0 = Math.max(R.y, y0 - pad);
+  x1 = Math.min(R.x + R.w - 1, x1 + pad); y1 = Math.min(R.y + R.h - 1, y1 + pad);
   return { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
 }
 
 // Draws the result into the visible canvas. item.view records how image
 // pixels map onto it: the crop box (x, y, w, h), plus pad pixels of room
 // all round for a sticker outline.
-function render(item) {
+// raw: the whole cutout, with no crop or outline (shown while choosing a
+// "crop result" rectangle).
+function render(item, { raw = false } = {}) {
   if (!item.result) return;
-  const box = els.crop.checked ? cropBox(item.result) : { x: 0, y: 0, w: item.result.width, h: item.result.height };
+  if (item.cropping === 'result' && !raw) return;   // redrawn when the crop is done
+  const full = { x: 0, y: 0, w: item.result.width, h: item.result.height };
+  const region = (!raw && item.outCrop) || full;
+  const box = raw ? full : els.crop.checked ? cropBox(item.result, region) : region;
 
   // The cutout as a canvas, so it can be layered over the outline.
   item.subj ??= document.createElement('canvas');
@@ -753,7 +814,7 @@ function render(item) {
   }
   item.subj.getContext('2d').putImageData(item.result, 0, 0);
 
-  const sticker = els.olOn.checked ? buildOutline(item.result, box) : null;
+  const sticker = els.olOn.checked && !raw ? buildOutline(item.result, box) : null;
   const pad = sticker ? sticker.pad : 0;
   item.view = { ...box, pad, sticker };
   item.out.width = box.w + pad * 2; item.out.height = box.h + pad * 2;
@@ -1038,7 +1099,7 @@ function attachBrush(item) {
   };
 
   canvas.addEventListener('wheel', (e) => {
-    if (!e.ctrlKey || !item.result) return;   // plain scrolling still scrolls the page
+    if (!e.ctrlKey || !item.result || item.cropping) return;   // plain scrolling still scrolls the page
     e.preventDefault();
     // Trackpad pinches send small steps; a mouse wheel notch is ~100, so
     // cap it (at most ~1.6x per notch).
@@ -1056,7 +1117,7 @@ function attachBrush(item) {
   };
 
   canvas.addEventListener('pointerdown', (e) => {
-    if (!item.result) return;
+    if (!item.result || item.cropping) return;   // (the crop box handles it)
     e.preventDefault();
     canvas.setPointerCapture(e.pointerId);
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1227,6 +1288,7 @@ function saveHistory(item, stroke) {
 }
 
 function undo(item) {
+  if (item.cropping) return;
   const step = item.history.pop();
   if (!step || !item.result) return;
   const { x0, y0, x1, y1, erase, restore } = step;
