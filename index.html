@@ -322,5 +322,12 @@
   </div>
 </div>
 <script type="module" src="app.js?v=045456cd53"></script>
+<div id="hitcount" style="position:fixed;bottom:10px;right:12px;font-family:monospace;font-size:14px;color:var(--turq);opacity:0.85;pointer-events:none;z-index:999;letter-spacing:0.15em"></div>
+<script>
+fetch('https://inbox.228zine.com/count?p=bgr')
+  .then(r=>r.json())
+  .then(d=>{document.getElementById('hitcount').textContent=String(d.count).padStart(6,'0')})
+  .catch(()=>{});
+</script>
 </body>
 </html>
