@@ -10,7 +10,7 @@
      the browser itself refuses anything else.
      'unsafe-eval' is needed by the ndarray library the AI cutout uses; it
      doesn't let the page contact other servers (connect-src does that). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self' blob: data:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self' blob: data: https://inbox.228zine.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="no-referrer">
 <title>228 Zine · background remover</title>
 <style>
@@ -324,11 +324,6 @@
 </div>
 <script type="module" src="app.js?v=045456cd53"></script>
 <div id="hitcount" style="position:fixed;bottom:10px;right:12px;font-family:monospace;font-size:14px;color:var(--turq);opacity:0.85;pointer-events:none;z-index:999;letter-spacing:0.15em"></div>
-<script>
-fetch('https://inbox.228zine.com/count?p=bgr')
-  .then(r=>r.json())
-  .then(d=>{document.getElementById('hitcount').textContent=String(d.count).padStart(6,'0')})
-  .catch(()=>{});
-</script>
+<script src="counter.js"></script>
 </body>
 </html>
