@@ -399,6 +399,27 @@ window.addEventListener('paste', (e) => {
   window.addEventListener('popstate', () => { if (dlg.open) close(); });
 }
 
+{
+  const dlg = $('metaInfo');
+  const open = () => {
+    if (dlg.open) return;
+    if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+    dlg.scrollTop = 0;
+    history.pushState({ metaInfo: true }, '');
+  };
+  const close = () => { if (dlg.close) dlg.close(); else { dlg.removeAttribute('open'); dlg.dispatchEvent(new Event('close')); } };
+  $('metaInfoOpen').addEventListener('click', open);
+  dlg.addEventListener('click', (e) => {
+    if (e.target.closest('[data-close]')) close();
+    else if (e.target === dlg) {
+      const r = dlg.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) close();
+    }
+  });
+  dlg.addEventListener('close', () => { if (history.state?.metaInfo) history.back(); });
+  window.addEventListener('popstate', () => { if (dlg.open) close(); });
+}
+
 // ---------- controls ----------
 
 document.querySelectorAll('.mode').forEach((btn) => btn.addEventListener('click', () => {
